@@ -1,0 +1,13 @@
+.env
+*.env
+data/
+.venv/
+__pycache__/
+*.pyc
+*.xlsx
+*.xls
+portfolio*.json
+settings.json
+auth.json
+.pytest_cache/
+*.zip
