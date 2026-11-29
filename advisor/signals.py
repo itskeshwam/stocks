@@ -169,15 +169,17 @@ def trade_plan(row: pd.Series, df: pd.DataFrame, costs: float = 0.0) -> dict:
     low10 = float(df["Low"].tail(10).min()) if "Low" in df else close - 2 * atr
     stop = min(close - 2.0 * atr, low10 - 0.1 * atr)
     stop = max(stop, close - 3.5 * atr)
-    risk = close - stop
     ema20, rsi = float(row["ema20"]), float(row["rsi"])
     extended = rsi > 70 or close > ema20 * 1.06
     if extended:
         zone = (ema20 - 0.5 * atr, ema20 + 0.5 * atr)
         entry_note = "Price looks extended - better to wait for a pullback toward the 20-day average."
+        # the stop must sit BELOW the pullback entry zone, otherwise a buy on the dip is stopped out immediately
+        stop = min(stop, zone[0] - 1.0 * atr)
     else:
         zone = (close - 0.5 * atr, close + 0.3 * atr)
         entry_note = "Price is not extended; entering near the current level is reasonable."
+    risk = close - stop
     return {
         "price": round(close, 2),
         "entry_zone": [round(zone[0], 2), round(zone[1], 2)],

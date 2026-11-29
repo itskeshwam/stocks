@@ -153,7 +153,7 @@ def _idea_block(b: dict, n: int, sized: dict | None = None) -> list[str]:
     out = [f"<b>{n}. {esc(b.get('name') or b['symbol'])}</b> ({esc(b['symbol'])}) - {esc(b.get('action', ''))}"]
     if sized:
         qty, amt = sized["qty"], sized["amount"]
-        what = f"Buy about <b>{qty} shares ≈ {inr(amt)}</b>"
+        what = f"Buy about <b>{qty} share{'' if qty == 1 else 's'} ≈ {inr(amt)}</b>"
     else:
         what = "Buy"
     if wait:
