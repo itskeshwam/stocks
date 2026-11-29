@@ -63,9 +63,11 @@ def test_alerts_command_skips_on_closed_market_unless_forced(monkeypatch, capsys
     monkeypatch.setattr(portfolio, "load", lambda: pytest.fail("must stop before touching the portfolio"))
     assert cli.main(["alerts"]) == 0
     assert "Nothing sent" in capsys.readouterr().out
-    monkeypatch.setattr(portfolio, "load", lambda: {})          # with --force it proceeds (and then finds no portfolio)
-    assert cli.main(["alerts", "--force"]) == 0
-    assert "No portfolio" in capsys.readouterr().out
+    monkeypatch.setattr(portfolio, "load", lambda: {})          # with --force it proceeds (no portfolio, no scan: nothing to say)
+    monkeypatch.setattr(cli, "_fresh_scan", lambda cfg: None)
+    assert cli.main(["alerts", "--force", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "sending anyway" in out and "Nothing to send" in out
 
 
 # ------------------------------------------------------------------ partial bar
@@ -144,7 +146,7 @@ def test_dropped_candidates_have_no_effect_on_unusable_plans():
 
 # ------------------------------------------------------------------ Telegram message splitting
 def test_long_messages_split_on_lines_and_keep_html_balanced():
-    lines = [f"• Buy about <b>{i} shares ≈ ₹5,037</b> near <b>₹1,554</b> - max loss ≈ ₹376" for i in range(120)]
+    lines = [f"â€¢ Buy about <b>{i} shares â‰ˆ â‚¹5,037</b> near <b>â‚¹1,554</b> - max loss â‰ˆ â‚¹376" for i in range(120)]
     chunks = notify.split_message("\n".join(lines))
     assert len(chunks) > 1 and all(len(c) <= 3900 for c in chunks)
     assert all(c.count("<b>") == c.count("</b>") for c in chunks)
@@ -161,7 +163,7 @@ def test_message_shows_three_ideas_date_price_note_and_budget_total():
     picks = an.redeploy_ideas(SCAN, cfg, 0, 0, 0, set())
     msg = notify.format_ideas(SCAN, picks["picks"], picks["budget"], set(), extra_cash=50000, today=date(2026, 11, 30))
     assert "Today's 3 stock ideas - Mon 30 Nov" in msg
-    assert msg.count("SELL if it closes below") == 3
+    assert msg.count("Stop-loss: sell if it falls to") == 3
     assert "Prices are from the last close (Fri 27 Nov)" in msg
     assert "Buying all 3 would use about" in msg and "Broker + tax costs" in msg
 
@@ -176,12 +178,12 @@ def test_unsized_message_without_budget_still_gives_three_and_ranks_buyable_firs
     msg = notify.format_ideas(SCAN, None, 0, set(), today=date(2026, 11, 30))
     assert "Aaa" in msg and "Bbb" in msg and "Ccc" in msg
     assert "Ext1" not in msg                      # top scorer, but it needs a dip, so buyable-now stocks fill the 3 slots
-    assert msg.count("SELL if it closes below") == 3 and "advisor budget" in msg
+    assert msg.count("Stop-loss: sell if it falls to") == 3 and "advisor budget" in msg
 
 
 def test_cloud_scan_message_is_generic_top3():
     msg = notify.format_scan(SCAN, today=date(2026, 11, 30))
-    assert "top 3 ideas" in msg and msg.count("SELL if it closes below") == 3 and "not personalised" in msg
+    assert "top 3 ideas" in msg and msg.count("Stop-loss: sell if it falls to") == 3 and "not personalised" in msg
 
 
 def test_budget_label_names_only_real_sources():

@@ -7,7 +7,8 @@ import numpy as np
 import pandas as pd
 
 from . import data, signals
-from .config import BROKERAGE_CAP, BROKERAGE_PCT, DEFAULT_SETTINGS, DP_CHARGE_PER_SELL, OTHER_PCT, STT_PCT
+from .config import (BROKERAGE_CAP, BROKERAGE_MIN, BROKERAGE_PCT, DEFAULT_SETTINGS, DP_BASE, DP_CHARGE_PER_SELL, EXCHANGE_PCT, GST,
+                     SEBI_PCT, STAMP_PCT, STT_PCT)
 
 # Indian tax (equity-oriented), approximate and for guidance only - verify with a tax professional.
 STCG_RATE = 0.20          # equity held < 12 months
@@ -23,9 +24,12 @@ def today() -> date:
 
 
 def round_trip_cost(value: float) -> float:
-    """Approx. cost to buy then sell `value` rupees of delivery shares on a discount broker."""
-    brok = 2 * min(BROKERAGE_CAP, BROKERAGE_PCT * value)
-    return round(brok + 2 * STT_PCT * value + 2 * OTHER_PCT * value + DP_CHARGE_PER_SELL, 2)
+    """Cost to buy then sell `value` rupees of delivery shares on Groww (flat price assumed): brokerage both ways
+    (Rs 5 minimum), the Rs 20 depository charge on the sell, exchange/SEBI fees, 18% GST on those, STT both ways, stamp duty on the buy."""
+    brok = 2 * max(BROKERAGE_MIN, min(BROKERAGE_CAP, BROKERAGE_PCT * value))
+    fees = 2 * (EXCHANGE_PCT + SEBI_PCT) * value
+    gst = GST * (brok + DP_BASE + fees)
+    return round(brok + DP_BASE + fees + gst + 2 * STT_PCT * value + STAMP_PCT * value, 2)
 
 
 # ------------------------------------------------------------------ XIRR

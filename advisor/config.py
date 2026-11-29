@@ -39,11 +39,19 @@ DEFAULT_SETTINGS = {
     "scan_universe": "nifty500",
     "min_daily_turnover_cr": 2.0,  # liquidity filter for ideas (INR crore / day)
     "telegram_enabled": False,
+    "daily_budget": 500,         # INR you set aside each market day for stock buys (the "pool" grows by this)
+    "monthly_cap": 10000,        # INR: the pool never takes in more than this per calendar month
+    "max_cost_pct": 1.5,         # don't suggest a buy where broker/tax charges for buy+sell exceed this % of the amount
 }
 
-# Approximate Groww-style delivery costs (INR). Used only to show cost drag on tiny positions.
-BROKERAGE_CAP = 20.0
+# Groww equity DELIVERY charges (INR), per groww.in/pricing as checked on 2026-11-29. Re-check them now and then: brokers change fees.
+BROKERAGE_CAP = 20.0          # brokerage per executed order: the lower of Rs 20 or 0.1% of the order value...
 BROKERAGE_PCT = 0.001
-DP_CHARGE_PER_SELL = 16.0
-STT_PCT = 0.001
-OTHER_PCT = 0.0003
+BROKERAGE_MIN = 5.0           # ...but never less than Rs 5
+DP_BASE = 20.0                # depository charge on every SELL (Rs 3.50 depository + Rs 16.50 Groww), before GST
+GST = 0.18                    # on brokerage, DP, exchange and SEBI charges
+DP_CHARGE_PER_SELL = DP_BASE * (1 + GST)   # = Rs 23.60 per sell
+STT_PCT = 0.001               # securities transaction tax, buy AND sell
+EXCHANGE_PCT = 0.0000307      # NSE transaction charge, both sides
+SEBI_PCT = 0.000001           # both sides
+STAMP_PCT = 0.00015           # stamp duty, buy side only

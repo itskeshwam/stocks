@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 import webbrowser
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from . import __version__
@@ -213,19 +213,60 @@ def _local_time_for_ist(hhmm: str) -> tuple[str, bool]:
     return loc.strftime("%H:%M"), loc.date() != ist.date()
 
 
-def _create_task(at_ist: str = MORNING_IST) -> tuple[bool, str]:
+WEEKEND_TASK = "StockAdvisorWeekend"
+LISTENER_TASK = "StockAdvisorListener"
+WEEKEND_IST = "10:00"  # Saturday and Sunday: refresh reminder
+
+
+def _register_task(name: str, args: str, trigger: str, settings: str) -> tuple[bool, str]:
+    """Create/replace a Windows scheduled task that runs `pythonw -m advisor <args>` hidden. trigger/settings are PowerShell snippets."""
     pyw = Path(sys.executable).with_name("pythonw.exe")
     exe = pyw if pyw.exists() else Path(sys.executable)
+    script = (
+        f"$a=New-ScheduledTaskAction -Execute $env:SA_EXE -Argument '-m advisor {args}' -WorkingDirectory $env:SA_DIR;"
+        "$at=[datetime]::ParseExact($env:SA_TIME,'HH:mm',[Globalization.CultureInfo]::InvariantCulture);"
+        f"$t={trigger};"
+        f"$s={settings};"
+        f"Register-ScheduledTask -TaskName '{name}' -Action $a -Trigger $t -Settings $s -Force -ErrorAction Stop | Out-Null"
+    )
+    local = _local_time_for_ist(WEEKEND_IST)[0]
+    return _powershell(script, SA_EXE=str(exe), SA_DIR=str(ROOT), SA_TIME=local)
+
+
+_BASE = "New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries"
+
+
+def _create_task(at_ist: str = MORNING_IST) -> tuple[bool, str]:
+    """The weekday morning message."""
     local, _ = _local_time_for_ist(at_ist)
+    pyw = Path(sys.executable).with_name("pythonw.exe")
+    exe = pyw if pyw.exists() else Path(sys.executable)
     script = (
         "$a=New-ScheduledTaskAction -Execute $env:SA_EXE -Argument '-m advisor alerts' -WorkingDirectory $env:SA_DIR;"
         "$at=[datetime]::ParseExact($env:SA_TIME,'HH:mm',[Globalization.CultureInfo]::InvariantCulture);"
         "$t=New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At $at;"
-        "$s=New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
-        "-ExecutionTimeLimit (New-TimeSpan -Hours 1);"
+        f"$s={_BASE} -ExecutionTimeLimit (New-TimeSpan -Hours 1);"
         f"Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $a -Trigger $t -Settings $s -Force -ErrorAction Stop | Out-Null"
     )
     return _powershell(script, SA_EXE=str(exe), SA_DIR=str(ROOT), SA_TIME=local)
+
+
+def _create_weekend_task() -> tuple[bool, str]:
+    """Saturday and Sunday reminder to refresh the Groww reports."""
+    return _register_task(WEEKEND_TASK, "remind", "New-ScheduledTaskTrigger -Weekly -DaysOfWeek Saturday,Sunday -At $at",
+                          f"{_BASE} -ExecutionTimeLimit (New-TimeSpan -Minutes 30)")
+
+
+def _create_listener_task() -> tuple[bool, str]:
+    """Start the Telegram listener (instant replies) at logon and keep it running."""
+    return _register_task(LISTENER_TASK, "listen", "New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME",
+                          f"{_BASE} -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5) "
+                          "-MultipleInstances IgnoreNew")
+
+
+def _delete_task(name: str) -> bool:
+    r = subprocess.run(["schtasks", "/Delete", "/TN", name, "/F"], capture_output=True, text=True)
+    return r.returncode == 0
 
 
 def cmd_schedule(a):
@@ -233,9 +274,9 @@ def cmd_schedule(a):
         print("Scheduling is only built in for Windows. On other systems use cron: 50 3 * * 1-5  python -m advisor alerts")
         return 1
     if a.remove:
-        r = subprocess.run(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"], capture_output=True, text=True)
-        print("Removed the scheduled task." if r.returncode == 0 else (r.stderr or r.stdout).strip())
-        return 0 if r.returncode == 0 else 1
+        gone = [n for n in (TASK_NAME, WEEKEND_TASK, LISTENER_TASK) if _delete_task(n)]
+        print(f"Removed: {', '.join(gone)}." if gone else "Nothing to remove.")
+        return 0
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", a.time):
         print("Time must look like 09:20 (24-hour, India time).")
         return 1
@@ -245,6 +286,13 @@ def cmd_schedule(a):
         print(f"Could not create the task: {msg}")
         return 1
     print(f"Scheduled: Mon-Fri at {a.time} India time (= {local} on this PC). If the PC is off then, it runs when it next starts.")
+    wl = _local_time_for_ist(WEEKEND_IST)[0]
+    ok, msg = _create_weekend_task()
+    print(f"Scheduled: Sat+Sun at {WEEKEND_IST} India time (= {wl} on this PC): reminder to send your latest Groww reports."
+          if ok else f"Could not create the weekend reminder: {msg}")
+    ok, msg = _create_listener_task()
+    print("Scheduled: the Telegram listener starts when you log in (instant replies to 'bought ...', 'pool', 'import')."
+          if ok else f"Could not create the listener task: {msg}")
     if crossed:
         print("Warning: this PC's time zone puts that on a different calendar day, so the Mon-Fri days may be off by one.")
     return 0
@@ -460,47 +508,70 @@ def _save_seen(path, symbols, today) -> None:
 
 
 def cmd_alerts(a):
-    from . import analysis, market, notify, portfolio, vault
+    """The morning message: sell alerts, tracked buys, the pool and today's 3 ideas with ONE guided buy."""
+    from . import analysis, chatbot, guide, market, notify, pool, portfolio, tracker, vault
     from .config import data_dir
     from .server import get_settings
     if not _market_gate(a.force):
         return 0
-    pf = portfolio.load()
-    if not (pf.get("stocks") or pf.get("mfs")):
-        print("No portfolio imported yet.")
-        return 0
     today = market.now_ist().date()
-    seen_p = data_dir() / "ideas_seen.sav"
     cfg = get_settings()
-    scan = _fresh_scan(cfg)
-    res = analysis.analyze_portfolio(pf, cfg, scan, with_news=False)
+    if not a.dry_run and not chatbot.listener_alive():
+        try:
+            chatbot.poll_once()          # answer replies queued since yesterday (a running `listen` does this instantly)
+        except Exception as e:
+            print(f"(could not read Telegram replies: {type(e).__name__})")
+    pf = portfolio.load()
+    has_pf = bool(pf.get("stocks") or pf.get("mfs"))
+    seen_p = data_dir() / "ideas_seen.sav"
     state_p = data_dir() / "alerts_state.sav"
-    state = vault.read_json(state_p, {}) or {}
-    alerts, new_state = [], {}
-    tiny = max(300.0, 0.01 * res["totals"]["value"])  # positions this small never justify a phone alert
-    for it in res["stocks"] + res["mutual_funds"]:
-        if it.get("value", 0) < tiny:
-            continue
-        v = it.get("verdict", {})
-        key = it["name"]
-        act = v.get("action", "")
-        bad = act.startswith(("SELL", "EXIT")) or (act.startswith("TRIM") and v.get("urgency") != "low")
-        new_state[key] = act if bad else ""
-        if bad and state.get(key) != act:
-            alerts.append({"name": it["name"], "level": v.get("urgency", "medium"), "text": f"{act}. {_short((v.get('why') or [''])[0], 170)}"})
-    parts, shown = [], []
+    scan = _fresh_scan(cfg)
+
+    # 1. sell alerts for what is in the imported Groww portfolio
+    alerts, new_state, held = [], {}, set()
+    if has_pf:
+        res = analysis.analyze_portfolio(pf, cfg, scan, with_news=False)
+        held = {i["symbol"] for i in res["stocks"] if i.get("symbol")}
+        state = vault.read_json(state_p, {}) or {}
+        tiny = max(300.0, 0.01 * res["totals"]["value"])  # positions this small never justify a phone alert
+        for it in res["stocks"] + res["mutual_funds"]:
+            if it.get("value", 0) < tiny:
+                continue
+            v = it.get("verdict", {})
+            key = it["name"]
+            act = v.get("action", "")
+            bad = act.startswith(("SELL", "EXIT")) or (act.startswith("TRIM") and v.get("urgency") != "low")
+            new_state[key] = act if bad else ""
+            if bad and state.get(key) != act:
+                alerts.append({"name": it["name"], "level": v.get("urgency", "medium"), "text": f"{act}. {_short((v.get('why') or [''])[0], 170)}"})
+    parts = []
     if alerts:
         parts.append(notify.format_alerts(alerts))
+
+    # 2. stocks you told me you bought (dropped once they appear in the imported Groww holdings)
+    tracked = [p for p in tracker.load() if p["symbol"] not in held]
+    updated = tracked
+    if tracked:
+        try:
+            results, updated = tracker.review(tracked)
+            parts.append("\n".join(["<b>Your tracked stocks</b>"] + tracker.format_review(results)))
+        except Exception as e:
+            print(f"(could not review tracked stocks: {type(e).__name__})")
+
+    # 3. the pool and today's ideas
+    shown = []
+    # the pool grows every market day, whether or not today's scan has ideas, so no saved day is ever lost
+    state_pool, _ = pool.accrue(cfg, today, persist=not a.dry_run)
     if scan and scan.get("buys") and not a.no_ideas:
-        ideas = res.get("redeploy") or {}
-        held = {i["symbol"] for i in res["stocks"] if i.get("symbol")}
-        budget = ideas.get("budget") or 0
-        picks = ideas.get("picks")
-        shown = [b["symbol"] for b, _ in notify.choose_ideas(scan, picks, budget, held)]
-        parts.append(notify.format_ideas(scan, picks, budget, held, extra_cash=float(cfg.get("capital") or 0),
-                                         first_seen=_first_seen(seen_p, today), today=today, freed=float(ideas.get("freed_now") or 0)))
+        plan = pool.plan_today(scan, state_pool, cfg, held | {p["symbol"] for p in tracked})
+        shown = [b["symbol"] for b in plan["ideas"]]
+        parts.append(notify.format_plan(plan, scan, today, _first_seen(seen_p, today)))
+    note = guide.stale_note(pf if has_pf else None, today)
+    if note and parts:
+        parts.append(note)
     if not parts:
-        vault.write_json(state_p, new_state)
+        if not a.dry_run:
+            vault.write_json(state_p, new_state)
         print("Nothing to send today.")
         return 0
     msg = "\n\n".join(parts)
@@ -511,10 +582,66 @@ def cmd_alerts(a):
     sent = notify.send(msg)
     print("Telegram:", "sent" if sent else f"NOT sent ({notify.last_error})")
     if sent or not notify.configured():
-        vault.write_json(state_p, new_state)  # only remember alerts that were actually delivered
+        vault.write_json(state_p, new_state)  # only remember what was actually delivered
+        # re-read: a `bought`/`sold` reply may have arrived while this ran. Merge only what the review changed.
+        tracker.save(tracker.merge_review(tracker.load(), updated, drop=held))
         if shown:
             _save_seen(seen_p, shown, today)
     return 0 if sent else 1
+
+
+def cmd_remind(a):
+    """Weekend Telegram reminder with the exact Groww reports to download. Skipped if the portfolio was refreshed recently."""
+    from . import guide, market, notify, portfolio, vault
+    from .config import data_dir
+    today = market.now_ist().date()
+    if today.weekday() < 5 and not a.force:
+        print("The weekend reminder is only sent on Saturday and Sunday (use --force to send anyway).")
+        return 0
+    pf = portfolio.load()
+    has_pf = bool(pf.get("stocks") or pf.get("mfs"))
+    age = portfolio.data_age_days(pf, today)
+    age = 999 if age is None else age
+    state_p = data_dir() / "reminded.sav"
+    try:
+        last = vault.read_json(state_p, None)
+    except (OSError, ValueError):
+        last = None
+    if not a.force:
+        if age <= 3:
+            print(f"Your Groww data is only {age} day(s) old: no reminder needed.")
+            return 0
+        if last == today.isoformat():
+            print("Already reminded today.")
+            return 0
+    second = isinstance(last, str) and last != today.isoformat() and (today - date.fromisoformat(last)).days <= 2
+    msg = guide.weekend_reminder(pf if has_pf else None, today, second=second)
+    print(msg)
+    if a.dry_run:
+        print("\n(dry run: nothing was sent)")
+        return 0
+    sent = notify.send(msg)
+    print("Telegram:", "sent" if sent else f"NOT sent ({notify.last_error})")
+    if sent:
+        vault.write_json(state_p, today.isoformat())
+    return 0 if sent else 1
+
+
+def cmd_listen(a):
+    from . import chatbot, notify
+    if not notify.configured():
+        print("Telegram is not set up yet. Run setup.bat first.")
+        return 1
+    print("Listening for your Telegram messages (Ctrl+C to stop). Try sending the bot: help")
+    chatbot.listen()
+    return 0
+
+
+def cmd_import_latest(a):
+    from . import portfolio
+    res = portfolio.import_latest()
+    print(json.dumps({"imported": res["imported"], "errors": res["errors"], "not_found": res["missing"]}, indent=1))
+    return 0 if res["imported"] and not res["errors"] else 1
 
 
 def cmd_analyze(a):
@@ -599,6 +726,12 @@ def main(argv=None):
     s.add_argument("--force", action="store_true", help="send even on a weekend or market holiday")
     s.add_argument("--dry-run", action="store_true", help="show the message but do not send or remember anything")
     s.set_defaults(fn=cmd_alerts)
+    s = sub.add_parser("remind", help="weekend reminder: which Groww reports to download and how to send them")
+    s.add_argument("--force", action="store_true", help="send even on a weekday or when the data is fresh")
+    s.add_argument("--dry-run", action="store_true", help="show the message but do not send")
+    s.set_defaults(fn=cmd_remind)
+    sub.add_parser("listen", help="answer your Telegram messages instantly (bought/sold/pool/import/guide)").set_defaults(fn=cmd_listen)
+    sub.add_parser("import-latest", help="import the newest Groww reports found in your Downloads folder").set_defaults(fn=cmd_import_latest)
     s = sub.add_parser("schedule", help="set when the morning message is sent (Windows)")
     s.add_argument("--time", default=MORNING_IST, help="India time, 24h HH:MM (default 09:20)")
     s.add_argument("--remove", action="store_true", help="delete the scheduled task")

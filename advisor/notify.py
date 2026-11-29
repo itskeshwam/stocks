@@ -8,8 +8,8 @@ from datetime import date
 
 import requests
 
-from . import signals, vault
-from .config import data_dir
+from . import guide, signals, vault
+from .config import DP_CHARGE_PER_SELL, data_dir
 from .market import now_ist
 
 API = "https://api.telegram.org"
@@ -180,6 +180,14 @@ def _price_note(scan: dict, today: date) -> list[str]:
     return [f"Prices are from the last close ({d:%a} {d.day} {d:%b}). Only buy if the live price is inside the entry zone; skip it if it gapped up."]
 
 
+def _px(x, up: bool) -> str:
+    """A price as typed into Groww: two decimals on the NSE Rs 0.05 grid (rounded up for entries, down for stops/targets)."""
+    try:
+        return guide.price(guide.tick(float(x), up=up))
+    except (TypeError, ValueError):
+        return "?"
+
+
 def _idea_tag(symbol: str, first_seen: dict | None, today: date) -> str:
     """'NEW' for a first-time idea, otherwise how long it has been on the list (needs local history)."""
     if first_seen is None:
@@ -204,16 +212,17 @@ def _idea_block(b: dict, n: int, sized: dict | None = None, tag: str = "") -> li
         what = f"Buy about <b>{qty} share{'' if qty == 1 else 's'} ≈ {inr(amt)}</b>"
     else:
         what = "Buy"
+    lo, hi = _px(z[0], up=False), _px(z[1], up=True)      # the exact prices you would type into Groww (NSE Rs 0.05 grid)
     if wait:
-        out.append(f"• {what} only on a dip to {inr(z[0])}-{inr(z[1])} (now {inr(price)}: a bit extended)")
+        out.append(f"• {what} only on a dip to {lo}-{hi} (now {_px(price, up=True)}: a bit extended)")
     else:
-        out.append(f"• {what} near {inr(price)} (zone {inr(z[0])}-{inr(z[1])})")
+        out.append(f"• {what} near {_px(price, up=True)} (zone {lo}-{hi})")
     risk_ps, risk_pct = p.get("risk_per_share"), p.get("risk_pct")
     loss = f" - max loss ≈ {inr(sized['max_loss'])}" if sized else (f" ({risk_pct}% below entry)" if risk_pct else "")
-    out.append(f"• SELL if it closes below <b>{inr(p.get('stop_loss'))}</b>{loss}")
-    t2 = f", the rest at {inr(p['target_2'])}" if p.get("target_2") else ""
-    out.append(f"• Take profit: half at <b>{inr(p.get('target_1'))}</b>{t2}, then move the stop up to your entry price")
-    out.append("• Hold: swing trade, about 2-6 weeks. If it hasn't moved after 6 weeks, review or exit")
+    out.append(f"• Stop-loss: sell if it falls to <b>{_px(p.get('stop_loss'), up=False)}</b>{loss}")
+    t2 = f", the rest at {_px(p['target_2'], up=False)}" if p.get("target_2") else ""
+    out.append(f"• Take profit: half at <b>{_px(p.get('target_1'), up=False)}</b>{t2}, then move the stop up to your entry price")
+    out.append("• Hold: keep it while it stays above the stop-loss (usually 2-6 weeks). I tell you each morning to keep, raise the stop or sell")
     if sized and sized.get("est_cost") is not None:
         cp = sized.get("cost_pct")
         warn = " ⚠️ costs take a big bite out of a small position" if cp is not None and cp >= 1.5 else ""
@@ -281,6 +290,89 @@ def format_ideas(scan: dict, sized_picks: list[dict] | None = None, budget: floa
         lines.append("")
     lines.append("Research aid, not advice. No tool can guarantee profit. Always place the stop-loss.")
     return "\n".join(lines)
+
+
+def _why(b: dict, n: int = 1) -> str:
+    pos = (b.get("reasons") or {}).get("positives") or []
+    return esc("; ".join(pos[:n])) if pos else ""
+
+
+def format_plan(plan: dict, scan: dict, today: date | None = None, first_seen: dict | None = None) -> str:
+    """The daily plan for a small saver: the pool, 3 ideas to watch and, when the pool is big enough, ONE buy with the Groww steps.
+
+    plan: pool.plan_today() output.
+    """
+    today = today or now_ist().date()
+    bal, need, daily = plan["balance"], plan["min_buy"], plan["daily"]
+    lines = [_dated("Today's plan", today)] + _market_line(scan) + _price_note(scan, today)
+    month = f"{inr(plan['deposited_month'])} of {inr(plan['monthly_cap'])}" if plan["monthly_cap"] > 0 else f"{inr(plan['deposited_month'])}, no monthly limit"
+    lines.append(f"💰 Pool: <b>{inr(bal)}</b> (you add {inr(daily)} per market day; this month {month}).")
+    st, ideas = plan["status"], plan["ideas"]
+    lines.append("")
+    if st == "no_ideas":
+        lines += ["No stock passes the quality filters for you today (or you already own them). Doing nothing is a valid position.", ""]
+    elif st == "too_expensive":
+        nx = plan.get("next")
+        lines.append("⏳ <b>No purchase today.</b> Today's ideas are too expensive for your monthly limit"
+                     + (f" (the cheapest sensible buy is about {inr(nx['amount'])} against {inr(plan['monthly_cap'])} a month)." if nx else "."))
+        lines.append("They are listed below to watch only.")
+        lines.append("")
+    elif st == "wait_dip":
+        lines += ["⏳ <b>No purchase today.</b> The best ideas have already run up: buying now risks overpaying. Wait for a dip. "
+                  "If you like one, you can place a <b>Limit</b> order at the lower price shown below and it only fills if the price falls there.", ""]
+    elif st == "saving":
+        nx = plan.get("next")
+        lines.append("⏳ <b>No purchase today. Keep saving.</b>")
+        if nx:
+            d = nx["days"]
+            if d is None:
+                when = ". You are not adding anything each day right now: reply <code>daily 500</code> to set an amount."
+            elif d:
+                when = f", so about <b>{d} more market day{'' if d == 1 else 's'}</b>"
+                when += (f" (this month's {inr(plan['monthly_cap'])} limit runs out first, so the rest comes next month)." if nx.get("capped") else ".")
+            else:
+                when = "."
+            lines.append(f"The next buy that keeps Groww's charges near {pool_cost_pct(nx['amount']):.1f}% is about <b>{inr(nx['amount'])}</b> "
+                         f"({nx['qty']} share{'' if nx['qty'] == 1 else 's'} of {esc(nx['idea']['symbol'])}). You have {inr(bal)}{when}"
+                         + f" Shares are bought whole, and charges of about {inr(DP_CHARGE_PER_SELL)} apply on every sell.")
+        lines += [f"Why wait: {guide.fee_note(need)} A {inr(500)} buy would lose about {pool_cost_pct(500):.0f}% to those fixed charges before the price moves.", ""]
+    elif st == "buy":
+        buy = plan["buy"]
+        b = buy["idea"]
+        sized = {"qty": buy["qty"], "amount": buy["amount"], "max_loss": buy["max_loss"], "est_cost": buy["cost"], "cost_pct": buy["cost_pct"]}
+        lines += [f"✅ <b>BUY TODAY: one stock, using {inr(buy['amount'])} of your {inr(bal)} pool.</b> Only the first idea below; the others are watch-list."]
+        top = plan["ideas"][0] if plan["ideas"] else None
+        if top is not None and top["symbol"] != b["symbol"]:
+            lines.append(f"(<b>{esc(top['symbol'])}</b> ranks higher, but at your pool size its fixed Groww charges would be too large a share "
+                         f"of the amount, so this one is the better buy today.)")
+        lines.append("")
+        lines += _idea_block(b, 1, sized, _idea_tag(b["symbol"], first_seen, today)) + [""]
+        lines += guide.buy_steps(b["symbol"], buy["qty"], buy["limit"], buy["amount"]) + [""]
+        lines += guide.stoploss_steps(b["symbol"], buy["qty"], b["plan"]["stop_loss"]) + [""]
+        ideas = [x for x in ideas if x["symbol"] != b["symbol"]]
+        if ideas:
+            lines.append("<b>Watch-list (not buying today):</b>")
+    if st != "buy" and ideas:
+        lines.append(f"<b>Today's {len(ideas)} idea{'' if len(ideas) == 1 else 's'} to watch:</b>")
+    for i, b in enumerate(ideas, 1 if st != "buy" else 2):
+        tag = _idea_tag(b["symbol"], first_seen, today)
+        lines.append(f"{i}. {guide.ticket(b)}{tag}")
+        w = _why(b)
+        if w:
+            lines.append(f"    Why: {w}")
+    if ideas:
+        lines.append("")
+    if st != "buy":
+        lines.append("Send <code>guide</code> to me for the step-by-step Groww buying and stop-loss guide.")
+    lines.append("")
+    lines.append(guide.UI_NOTE)
+    lines.append("Research aid, not advice. No tool can guarantee profit. Only invest money you can leave alone, and always set the stop-loss.")
+    return "\n".join(lines)
+
+
+def pool_cost_pct(amount: float) -> float:
+    from .analysis import round_trip_cost
+    return 100 * round_trip_cost(amount) / amount if amount else 100.0
 
 
 def format_scan(scan: dict, k: int = 3, today: date | None = None) -> str:

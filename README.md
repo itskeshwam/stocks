@@ -9,10 +9,15 @@ Research tool for Indian stocks and mutual funds. It scans the Nifty 500, scores
 2. It installs everything, then asks a few yes/no questions: dashboard password (10+ characters), Telegram alerts, a daily portfolio check, and a Desktop shortcut. Every step is optional and **setup is safe to re-run**: finished steps are skipped, and a broken environment is rebuilt automatically.
 3. Start the dashboard any time with **`run.bat`** or the Desktop shortcut. It opens http://localhost:8765 as soon as the server is ready. (If you run `run.bat` before setup, it starts setup for you.)
 
-## 2. Import your Groww data
-In Groww: **Profile → Reports** and download these five files, then upload them together on the **Portfolio** tab:
-Stocks Holdings statement · Mutual Funds Holdings statement · Stocks Order history · Mutual Funds Order history · Stocks P&L.
-Re-import every few weeks. Your name, PAN and phone number inside the files are discarded; nothing is stored in this folder.
+## 2. Import your Groww data (weekly)
+In Groww: **Profile → Reports** and download these files. Each file only replaces its own part, so importing just 1 and 2 is a valid refresh:
+1. **Stocks Holdings statement** and 2. **Mutual Funds Holdings statement**: every week (required)
+3. **Stocks Order history** and 4. **Mutual Funds Order history**: when you bought/sold or a SIP ran
+5. **Stocks P&L report**: once a month (tax details)
+
+Then either reply **`import`** to your Telegram bot (it takes the newest file of each kind from your Downloads folder; PC must be on), run `python -m advisor import-latest`, or upload them on the dashboard's **Portfolio** tab.
+**On Saturday at 10:00 IST (and again Sunday if still not done) the bot sends a reminder listing exactly these files**, unless you refreshed in the last 3 days.
+Your name, PAN and phone number inside the files are discarded; nothing is stored in this folder.
 
 ## 3. Use it on your phone (private)
 The server only listens on `127.0.0.1`. To reach it from your iPhone/Android securely:
@@ -24,9 +29,11 @@ The server only listens on `127.0.0.1`. To reach it from your iPhone/Android sec
 ## 4. Telegram alerts
 `setup.bat` walks you through creating a bot (@BotFather), checks the token with Telegram, and detects your chat ID automatically (or you can paste the numeric ID yourself). The token is shown as you paste it so you can see it went in; type `skip` to cancel. Re-run just this part any time with `python -m advisor telegram-setup`.
 * **Morning market scan** (works even when your PC is off): runs on GitHub Actions in your *private* repo at 9:20 AM IST on weekdays and sends the top 3 general ideas. Add two repo secrets: Settings → Secrets and variables → Actions → `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (the setup script prints the chat id). This job never sees your portfolio. Cost: about 75-105 of the ~2,000 free private-repo minutes per month; with no payment card on your GitHub account, usage is simply blocked at the limit and nothing is charged.
-* **Morning digest** (**today's 3 stock ideas** sized for your budget **plus SELL/EXIT alerts on *your* holdings**): run by a Windows scheduled task at 9:20 AM IST on weekdays when the PC is on (change the time with `python -m advisor schedule --time 09:20`). Each idea says how many shares to buy (≈ ₹ amount), where to enter, the stop-loss to sell at, profit targets, the broker/tax cost, and the holding period (swing trade, ~2-6 weeks). Stocks you can buy now come before ones that need a dip, buying all three stays inside your budget, and each idea is tagged "new today" or "on the list for N days". Sell alerts are only sent when they change.
+* **Morning plan** (your PC, 9:20 AM IST on market days; change with `python -m advisor schedule --time 09:20`): sell alerts for your Groww holdings, a review of the stocks you told the bot you bought, your **pool**, today's **3 ideas** and, when the pool is big enough, **one guided buy**. Each idea carries a limit price, the stop-loss (GTT trigger) and a target, all on the NSE ₹0.05 price grid. Ideas you can buy now come before ones that need a dip, and each is tagged "new today" or "on the list for N days".
+* **The pool** (default ₹500 per market day, ₹10,000 a month cap; change with `daily 500` / `monthly 10000` in the chat): money saved for one proper purchase. Groww charges about ₹24 on every *sell* plus brokerage, so a ₹500 buy loses ~7% to fees before the price moves, while ₹3,000+ keeps them near 1.5%. The bot tells you exactly what it is waiting for ("2 shares of X ≈ ₹3,400, about 1 more market day") and, on a buy day, sends the full Groww steps: **Stocks → search → Buy → Delivery → Limit price → confirm**, then the stop-loss as a **GTT Order** (top-right icon on the Sell screen) once the shares show in Holdings. Labels come from Groww's own help pages (checked 2026-11-29) and may change: the message says so.
+* **Talk to the bot** (needs `python -m advisor listen`, started automatically at logon by `schedule`; otherwise the morning job reads your queued messages): `bought PVRINOX 2 at 1679` (it then tracks your stop-loss and says each morning to keep, raise the stop, take profit or sell), `sold PVRINOX`, `positions`, `pool`, `pool 3000`, `import`, `guide`, `help`. Only your own chat is obeyed.
 * **Nothing is sent on weekends or NSE market holidays** (detected from live Nifty data after the 9:15 open). Prices in the morning message are the last completed close, so check the live price is inside the entry zone before buying. Force a send with `--force`; preview without sending with `python -m advisor alerts --force --dry-run`.
-* **Your budget:** ideas are sized from cash freed by the EXIT suggestions plus the extra cash you set: `python -m advisor budget 50000` (or Settings in the dashboard).
+* **Dashboard budget** (`python -m advisor budget 50000`) still sizes the dashboard's idea cards; the Telegram plan uses the pool.
 
 ## 5. Security model
 | Layer | What it does |
@@ -53,8 +60,8 @@ Re-run the study any time: `.venv\Scripts\python -m advisor backtest`.
 
 ## 7. Commands
 ```
-python -m advisor setup | serve [--port N] [--no-browser] | scan [--notify] | alerts [--no-ideas] [--force] [--dry-run] | schedule [--time HH:MM | --remove] | budget [amount] | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
-python -m pytest        # 84 tests (needs: pip install -r requirements-dev.txt)
+python -m advisor setup | serve [--port N] [--no-browser] | scan [--notify] | alerts [--no-ideas] [--force] [--dry-run] | remind [--force] [--dry-run] | listen | import-latest | schedule [--time HH:MM | --remove] | budget [amount] | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
+python -m pytest        # 152 tests (needs: pip install -r requirements-dev.txt)
 ```
 Troubleshooting: scheduled-alert errors are written to `%LOCALAPPDATA%\StockAdvisor\alerts.log`; a failed package install is saved to `setup.log`.
 ```text
