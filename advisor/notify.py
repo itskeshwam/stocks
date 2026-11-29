@@ -4,11 +4,13 @@ import html
 import os
 import re
 import time
+from datetime import date
 
 import requests
 
-from . import vault
+from . import signals, vault
 from .config import data_dir
+from .market import now_ist
 
 API = "https://api.telegram.org"
 
@@ -53,13 +55,33 @@ def token_looks_valid(token: str) -> bool:
     return bool(TOKEN_RE.match(token or ""))
 
 
+def split_message(text: str, limit: int = 3900) -> list[str]:
+    """Split on line boundaries so an HTML tag (<b>...</b>) is never cut in half: Telegram rejects broken markup."""
+    chunks, cur = [], ""
+    for line in text.split("\n"):
+        while len(line) > limit:  # a single absurdly long line: hard split (tags never span lines in our messages)
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            chunks.append(line[:limit])
+            line = line[limit:]
+        if cur and len(cur) + 1 + len(line) > limit:
+            chunks.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
 def send(text: str, token: str | None = None, chat_id: str | None = None) -> bool:
     global last_error
     t, c = (token, chat_id) if token and chat_id else get_credentials()
     if not (t and c):
         last_error = "Telegram is not configured (run setup.bat or: python -m advisor telegram-setup)."
         return False
-    for chunk in [text[i:i + 3900] for i in range(0, len(text), 3900)] or [""]:
+    for chunk in split_message(text) or [""]:
         try:
             r = requests.post(f"{API}/bot{t}/sendMessage", timeout=20,
                               json={"chat_id": c, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": True})
@@ -144,13 +166,39 @@ def _market_line(scan: dict) -> list[str]:
     return lines
 
 
-def _idea_block(b: dict, n: int, sized: dict | None = None) -> list[str]:
+def _price_note(scan: dict, today: date) -> list[str]:
+    """In the morning the prices are the last completed close: tell the reader to check the live price first."""
+    dates = []
+    for b in scan.get("buys", []):
+        try:
+            dates.append(date.fromisoformat(b.get("as_of", "")))
+        except ValueError:
+            pass
+    if not dates or max(dates) >= today:
+        return []
+    d = max(dates)
+    return [f"Prices are from the last close ({d:%a} {d.day} {d:%b}). Only buy if the live price is inside the entry zone; skip it if it gapped up."]
+
+
+def _idea_tag(symbol: str, first_seen: dict | None, today: date) -> str:
+    """'NEW' for a first-time idea, otherwise how long it has been on the list (needs local history)."""
+    if first_seen is None:
+        return ""
+    d = first_seen.get(symbol)
+    try:
+        days = (today - date.fromisoformat(d)).days if d else 0
+    except ValueError:
+        days = 0
+    return " 🆕 new today" if days <= 0 else f" · on the list for {days} day{'' if days == 1 else 's'} (levels recalculated today)"
+
+
+def _idea_block(b: dict, n: int, sized: dict | None = None, tag: str = "") -> list[str]:
     """One buy idea: what, how much, when to enter, when to sell, how long to hold."""
     p = b.get("plan", {})
     z = p.get("entry_zone") or [p.get("price"), p.get("price")]
     price = p.get("price")
     wait = str(p.get("entry_note", "")).startswith("Price looks extended")
-    out = [f"<b>{n}. {esc(b.get('name') or b['symbol'])}</b> ({esc(b['symbol'])}) - {esc(b.get('action', ''))}"]
+    out = [f"<b>{n}. {esc(b.get('name') or b['symbol'])}</b> ({esc(b['symbol'])}) - {esc(b.get('action', ''))}{tag}"]
     if sized:
         qty, amt = sized["qty"], sized["amount"]
         what = f"Buy about <b>{qty} share{'' if qty == 1 else 's'} ≈ {inr(amt)}</b>"
@@ -166,6 +214,10 @@ def _idea_block(b: dict, n: int, sized: dict | None = None) -> list[str]:
     t2 = f", the rest at {inr(p['target_2'])}" if p.get("target_2") else ""
     out.append(f"• Take profit: half at <b>{inr(p.get('target_1'))}</b>{t2}, then move the stop up to your entry price")
     out.append("• Hold: swing trade, about 2-6 weeks. If it hasn't moved after 6 weeks, review or exit")
+    if sized and sized.get("est_cost") is not None:
+        cp = sized.get("cost_pct")
+        warn = " ⚠️ costs take a big bite out of a small position" if cp is not None and cp >= 1.5 else ""
+        out.append(f"• Broker + tax costs ≈ {inr(sized['est_cost'])} for buy and sell ({cp}% of the amount){warn}")
     pos = (b.get("reasons") or {}).get("positives") or []
     if pos:
         out.append("• Why: " + esc("; ".join(pos[:2])))
@@ -177,53 +229,70 @@ def _idea_block(b: dict, n: int, sized: dict | None = None) -> list[str]:
     return out
 
 
+def _dated(prefix: str, today: date | None) -> str:
+    today = today or now_ist().date()
+    return f"<b>{prefix} - {today:%a} {today.day} {today:%b}</b>"
+
+
+def choose_ideas(scan: dict, sized_picks: list[dict] | None, budget: float, held: set | None, k: int = 3) -> list[tuple[dict, dict | None]]:
+    """The (scan entry, sizing) pairs to show today. With a budget: the sized picks; without: the top-ranked unheld stocks."""
+    by_sym = {b["symbol"]: b for b in scan.get("buys", [])}
+    if budget > 0:
+        return [(by_sym[sp["symbol"]], sp) for sp in (sized_picks or [])[:k] if sp["symbol"] in by_sym]
+    out = []
+    for b in signals.rank_for_today(scan.get("buys", [])):
+        if len(out) >= k:
+            break
+        if not (held and b["symbol"] in held):
+            out.append((b, None))
+    return out
+
+
 def format_ideas(scan: dict, sized_picks: list[dict] | None = None, budget: float = 0, held: set | None = None, k: int = 3,
-                 extra_cash: float = 0) -> str:
-    """Telegram 'what to buy, how much, when to sell' message.
+                 extra_cash: float = 0, first_seen: dict | None = None, today: date | None = None, freed: float = 0) -> str:
+    """Telegram 'what to buy, how much, when to sell' message with k (default 3) ideas.
 
     sized_picks: output of analysis.redeploy_ideas()['picks'] (quantities respecting the user's budget/risk limits).
     Without a budget we still show the ideas and the sizing rule.
+    first_seen: {symbol: ISO date it was first suggested}; adds a "new today" / "on the list for N days" tag.
     """
-    by_sym = {b["symbol"]: b for b in scan.get("buys", [])}
-    lines = ["<b>Today's trade ideas</b>"] + _market_line(scan)
+    today = today or now_ist().date()
+    lines = [_dated(f"Today's {k} stock ideas", today)] + _market_line(scan) + _price_note(scan, today)
     if budget > 0:
-        src = "your extra cash" + (" + money freed by the EXIT/SELL suggestions" if extra_cash < budget else "")
-        lines.append(f"Budget: {inr(budget)} ({src}). Suggested: at most 40% in single stocks, the rest in an index fund.")
+        src = " + ".join(x for x in ("your extra cash" if extra_cash > 0 else "", "money freed by the EXIT/SELL suggestions" if freed > 0 else "") if x)
+        lines.append(f"Budget: {inr(budget)}" + (f" ({src})" if src else "") + ". Suggested: at most 40% in single stocks, the rest in an index fund.")
         if extra_cash <= 0:
             lines.append("Have more to invest? Tell the app: python -m advisor budget 50000")
     lines.append("")
-    n = 0
-    if budget > 0 and sized_picks:
-        for sp in sized_picks[:k]:
-            b = by_sym.get(sp["symbol"])
-            if b:
-                n += 1
-                lines += _idea_block(b, n, sp) + [""]
-    elif budget <= 0:
-        for b in scan.get("buys", []):
-            if n >= k:
-                break
-            if held and b["symbol"] in held:
-                continue
-            n += 1
-            lines += _idea_block(b, n) + [""]
-        if n:
-            lines.append("To get exact share counts, tell the app your investable cash: python -m advisor budget 50000")
-            lines.append("")
+    chosen = choose_ideas(scan, sized_picks, budget, held, k)
+    n = len(chosen)
+    for i, (b, sp) in enumerate(chosen, 1):
+        lines += _idea_block(b, i, sp, _idea_tag(b["symbol"], first_seen, today)) + [""]
+    if budget > 0 and n > 1:
+        total = sum((sp or {}).get("amount") or 0 for _, sp in chosen)
+        lines += [f"Buying all {n} would use about {inr(total)} of your {inr(budget)}.", ""]
+    elif budget <= 0 and n:
+        lines += ["To get exact share counts, tell the app your investable cash: python -m advisor budget 50000", ""]
     if not n:
         lines.append("No stock passes the filters for your budget and risk limits today. Doing nothing is a valid position.")
+        lines.append("")
+    elif n < k:
+        lines.append(f"Only {n} of {k}: no other stock passes the quality filters or fits your budget today. Fewer ideas beats forcing bad ones.")
         lines.append("")
     lines.append("Research aid, not advice. No tool can guarantee profit. Always place the stop-loss.")
     return "\n".join(lines)
 
 
-def format_scan(scan: dict, k: int = 3) -> str:
-    lines = ["<b>Daily market scan</b>"] + _market_line(scan) + [""]
-    if not scan.get("buys"):
+def format_scan(scan: dict, k: int = 3, today: date | None = None) -> str:
+    """Generic (not personalised) daily ideas, sent by the cloud job: no portfolio, no budget."""
+    today = today or now_ist().date()
+    lines = [_dated(f"Market scan: top {k} ideas", today)] + _market_line(scan) + _price_note(scan, today) + [""]
+    buys = signals.rank_for_today(scan.get("buys", []))[:k]
+    if not buys:
         lines.append("No strong buy setups today. Doing nothing is a valid position.")
-    for i, b in enumerate(scan.get("buys", [])[:k], 1):
+    for i, b in enumerate(buys, 1):
         lines += _idea_block(b, i) + [""]
-    lines.append("Research aid, not advice. Use the stop-loss.")
+    lines.append("General ideas, not personalised to your holdings or budget. Research aid, not advice. Use the stop-loss.")
     return "\n".join(lines)
 
 

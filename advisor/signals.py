@@ -280,5 +280,15 @@ def analyze(df: pd.DataFrame, bench: pd.Series | None = None, market_regime: dic
     }
 
 
+def is_extended(buy: dict) -> bool:
+    """True when the plan says to wait for a pullback instead of buying at the current price."""
+    return str((buy.get("plan") or {}).get("entry_note", "")).startswith("Price looks extended")
+
+
+def rank_for_today(buys: list[dict]) -> list[dict]:
+    """Stocks you can buy NOW first (keeping the scanner's own order), 'wait for a dip' ones after them."""
+    return sorted(buys, key=is_extended)  # sorted() is stable, so the original ranking is kept inside each group
+
+
 def strip_internal(d: dict) -> dict:
     return {k: v for k, v in d.items() if not k.startswith("_")}

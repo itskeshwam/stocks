@@ -23,8 +23,9 @@ The server only listens on `127.0.0.1`. To reach it from your iPhone/Android sec
 
 ## 4. Telegram alerts
 `setup.bat` walks you through creating a bot (@BotFather), checks the token with Telegram, and detects your chat ID automatically (or you can paste the numeric ID yourself). The token is shown as you paste it so you can see it went in; type `skip` to cancel. Re-run just this part any time with `python -m advisor telegram-setup`.
-* **Daily market scan** (works even when your PC is off): runs on GitHub Actions in your *private* repo at 4:10 PM IST. Add two repo secrets: Settings → Secrets and variables → Actions → `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (the setup script prints the chat id). This job never sees your portfolio.
-* **Daily digest** (SELL/EXIT alerts on *your* holdings **plus today's buy ideas**): run by a Windows scheduled task at 4:15 PM on weekdays when the PC is on. Each idea says how many shares to buy (≈ ₹ amount), where to enter, the stop-loss to sell at, profit targets, and the expected holding period (swing trade, ~2-6 weeks). Sizes respect your budget and the 1%-risk-per-idea rule. Sell alerts are only sent when they change.
+* **Morning market scan** (works even when your PC is off): runs on GitHub Actions in your *private* repo at 9:20 AM IST on weekdays and sends the top 3 general ideas. Add two repo secrets: Settings → Secrets and variables → Actions → `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (the setup script prints the chat id). This job never sees your portfolio. Cost: about 75-105 of the ~2,000 free private-repo minutes per month; with no payment card on your GitHub account, usage is simply blocked at the limit and nothing is charged.
+* **Morning digest** (**today's 3 stock ideas** sized for your budget **plus SELL/EXIT alerts on *your* holdings**): run by a Windows scheduled task at 9:20 AM IST on weekdays when the PC is on (change the time with `python -m advisor schedule --time 09:20`). Each idea says how many shares to buy (≈ ₹ amount), where to enter, the stop-loss to sell at, profit targets, the broker/tax cost, and the holding period (swing trade, ~2-6 weeks). Stocks you can buy now come before ones that need a dip, buying all three stays inside your budget, and each idea is tagged "new today" or "on the list for N days". Sell alerts are only sent when they change.
+* **Nothing is sent on weekends or NSE market holidays** (detected from live Nifty data after the 9:15 open). Prices in the morning message are the last completed close, so check the live price is inside the entry zone before buying. Force a send with `--force`; preview without sending with `python -m advisor alerts --force --dry-run`.
 * **Your budget:** ideas are sized from cash freed by the EXIT suggestions plus the extra cash you set: `python -m advisor budget 50000` (or Settings in the dashboard).
 
 ## 5. Security model
@@ -52,8 +53,8 @@ Re-run the study any time: `.venv\Scripts\python -m advisor backtest`.
 
 ## 7. Commands
 ```
-python -m advisor setup | serve [--port N] [--no-browser] | scan [--notify] | alerts [--no-ideas] | budget [amount] | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
-python -m pytest        # 68 tests (needs: pip install -r requirements-dev.txt)
+python -m advisor setup | serve [--port N] [--no-browser] | scan [--notify] | alerts [--no-ideas] [--force] [--dry-run] | schedule [--time HH:MM | --remove] | budget [amount] | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
+python -m pytest        # 84 tests (needs: pip install -r requirements-dev.txt)
 ```
 Troubleshooting: scheduled-alert errors are written to `%LOCALAPPDATA%\StockAdvisor\alerts.log`; a failed package install is saved to `setup.log`.
 ```text

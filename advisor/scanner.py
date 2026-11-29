@@ -42,7 +42,7 @@ def run_scan(settings: dict | None = None, universe: pd.DataFrame | None = None,
     sectors = dict(zip(uni["Symbol"], uni["Industry"]))
     syms = [s + ".NS" for s in uni["Symbol"]]
     log(f"Scanning {len(syms)} stocks...")
-    px = data.get_prices(syms + [data.BENCH], "2y")
+    px = {s: data.drop_partial_bar(df) for s, df in data.get_prices(syms + [data.BENCH], "2y").items()}
     bench_df = px.get(data.BENCH)
     bench = bench_df["Close"] if bench_df is not None else None
     regime = data.market_regime(bench_df)

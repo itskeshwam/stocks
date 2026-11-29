@@ -2,8 +2,13 @@ name: Daily market scan
 
 on:
   schedule:
-    - cron: "40 10 * * 1-5"   # 16:10 IST
-  workflow_dispatch: {}
+    - cron: "50 3 * * 1-5"    # 09:20 IST (03:50 UTC), just after the NSE opens; the job skips weekends and market holidays
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Send even if the market is closed (to test your Telegram secrets)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,4 +35,5 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           STOCK_ADVISOR_HOME: ${{ runner.temp }}/stock_advisor
-        run: python -m advisor scan --ci --notify
+          FORCE: ${{ inputs.force && '--force' || '' }}
+        run: python -m advisor scan --ci --notify $FORCE

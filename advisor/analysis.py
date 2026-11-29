@@ -13,6 +13,7 @@ from .config import BROKERAGE_CAP, BROKERAGE_PCT, DEFAULT_SETTINGS, DP_CHARGE_PE
 STCG_RATE = 0.20          # equity held < 12 months
 LTCG_RATE = 0.125         # equity held >= 12 months, on gains above the yearly exemption
 LTCG_EXEMPT = 125000
+IDEAS_PER_DAY = 3         # stock ideas shown per day (dashboard and Telegram)
 EQUITY_LT_DAYS = 365
 NONEQUITY_LT_DAYS = 730   # gold/silver/debt fund-of-funds: 24 months
 
@@ -228,8 +229,10 @@ def switch_review(pf: dict, navs: dict[str, pd.DataFrame | None]) -> list[dict]:
 # ------------------------------------------------------------------ main
 def analyze_portfolio(pf: dict, settings: dict | None = None, scan: dict | None = None, with_news: bool = True) -> dict:
     cfg = {**DEFAULT_SETTINGS, **(settings or {})}
-    regime = data.market_regime()
-    bench = data.get_benchmark()
+    # Score on COMPLETED days only: at 09:20 Yahoo's bar for today is a few minutes old (tiny volume, opening price).
+    bench_df = data.drop_partial_bar(data.get_prices([data.BENCH], "2y").get(data.BENCH))
+    bench = bench_df["Close"] if bench_df is not None else None
+    regime = data.market_regime(bench_df)
     sym_map = isin_symbol_map(pf)
 
     # ---------------- stocks
@@ -269,11 +272,12 @@ def analyze_portfolio(pf: dict, settings: dict | None = None, scan: dict | None 
             f = data.get_fundamentals(y) if y else None
             n = data.get_news(h["name"].title().replace(" Ltd", "").replace(" Limited", "")) if with_news else None
             extras = {"fundamentals": f, "news": n}
-        a = signals.analyze(df, bench, regime, extras) if df is not None else {"ok": False, "error": "No price data found for this symbol."}
+        sdf = data.drop_partial_bar(df) if df is not None else None   # completed days only, see above
+        a = signals.analyze(sdf, bench, regime, extras) if sdf is not None else {"ok": False, "error": "No price data found for this symbol."}
         trail = None
-        if df is not None and a.get("ok"):
-            since = df.index[-120]
-            hh = float(df["Close"].loc[since:].max())
+        if sdf is not None and a.get("ok"):
+            since = sdf.index[-120]
+            hh = float(sdf["Close"].loc[since:].max())
             trail = round(hh - 3 * a["plan"]["atr"], 2)
         item: dict[str, Any] = {"kind": "stock", "name": h["name"].title(), "symbol": (y or "").replace(".NS", ""), "qty": h["qty"],
                                 "avg_price": h.get("avg_price"), "price": round(price, 2), "value": round(value, 2),
@@ -452,23 +456,60 @@ def redeploy_ideas(scan: dict | None, cfg: dict, total: float, freed_now: float,
     if scan.get("regime", {}).get("bear"):
         res["note"] = "The broad market is in a downtrend. Staying partly in cash and deploying slowly is reasonable."
     risk_budget = capital * cfg["risk_per_trade_pct"] / 100
+    pos_cap = capital * cfg["max_position_pct"] / 100
+
+    cands = []  # (rank, scan entry): buyable-now stocks first, then the 'wait for a dip' ones; held stocks and unusable plans dropped
+    for rank, b in enumerate(signals.rank_for_today(scan["buys"])):
+        p = b.get("plan") or {}
+        if b["symbol"] not in held and (p.get("risk_per_share") or 0) > 0 and (p.get("price") or 0) > 0:
+            cands.append((rank, b))
+
+    def max_qty(b):  # what the 1%-risk rule and the max-position limit allow, ignoring the budget
+        p = b["plan"]
+        return int(min(risk_budget / p["risk_per_share"], pos_cap / p["price"]))
+
+    chosen: dict[str, int] = {}   # symbol -> qty
     remaining = sat
-    for b in scan["buys"]:
-        if b["symbol"] in held or remaining <= 0:
+    # Pass 1 - aim for exactly IDEAS_PER_DAY ideas: split what is left across the open slots so buying all of them
+    # stays inside the satellite budget.
+    skipped = []
+    for rank, b in cands:
+        slots_left = IDEAS_PER_DAY - len(chosen)
+        if slots_left <= 0 or remaining <= 0:
+            break
+        qty = min(max_qty(b), int(remaining / slots_left / b["plan"]["price"]))
+        if qty >= 1:
+            chosen[b["symbol"]] = qty
+            remaining -= qty * b["plan"]["price"]
+        else:
+            skipped.append((rank, b))
+    # Pass 2 - a stock too pricey for its slot can still be worth 1 share if the real remaining budget covers it.
+    for rank, b in skipped:
+        if len(chosen) >= IDEAS_PER_DAY:
+            break
+        if max_qty(b) >= 1 and b["plan"]["price"] <= remaining:
+            chosen[b["symbol"]] = 1
+            remaining -= b["plan"]["price"]
+    # Pass 3 - fewer than N ideas leaves budget idle: scale the chosen ones up toward the risk / position limits.
+    if 0 < len(chosen) < IDEAS_PER_DAY:
+        for rank, b in cands:
+            q = chosen.get(b["symbol"])
+            if q:
+                add = min(max_qty(b) - q, int(remaining / b["plan"]["price"]))
+                if add > 0:
+                    chosen[b["symbol"]] = q + add
+                    remaining -= add * b["plan"]["price"]
+
+    for rank, b in cands:  # keep the ranking order
+        qty = chosen.get(b["symbol"])
+        if not qty:
             continue
         p = b["plan"]
-        if p["risk_per_share"] <= 0:
-            continue
-        qty = int(min(risk_budget / p["risk_per_share"], (capital * cfg["max_position_pct"] / 100) / p["price"], remaining / p["price"]))
-        if qty < 1:
-            continue
         amt = qty * p["price"]
+        cost = round_trip_cost(amt)
         res["picks"].append({"symbol": b["symbol"], "name": b["name"], "qty": qty, "amount": round(amt), "price": p["price"], "stop": p["stop_loss"],
                              "target": p["target_1"], "max_loss": round(qty * p["risk_per_share"]), "confidence": b["confidence"]["score"],
-                             "score": b["score"], "est_cost": round_trip_cost(amt)})
-        remaining -= amt
-        if len(res["picks"]) >= 3:
-            break
+                             "score": b["score"], "est_cost": cost, "cost_pct": round(100 * cost / amt, 1) if amt else None})
     if not res["picks"] and not res["note"]:
         res["note"] = "No scanned idea fits your budget and risk limits right now."
     return res

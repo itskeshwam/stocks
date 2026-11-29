@@ -256,9 +256,10 @@ function viewPortfolio() {
   out.push(A.actions.length ? A.actions.map((a) => h("div", { class: "card" }, h("div", { class: "row" }, h("span", { class: "pill " + (a.type === "SELL" ? "bad" : a.type === "SIP" ? "warn" : "") }, a.type), h("strong", {}, a.target.length > 60 ? "" : a.target)),
     h("p", {}, a.text), h("details", {}, h("summary", {}, "Why"), bullets(a.why, "neu")))) : h("div", { class: "card" }, "No urgent actions. Keep your plan and review weekly."));
   const R = A.redeploy;
-  if (R && (R.freed_now || R.freed_monthly)) {
-    out.push(h("div", { class: "card" }, h("h2", {}, "Where could that money go?"),
-      h("p", { class: "mute small" }, `Freed up: ${inr(R.freed_now)} now + ${inr(R.freed_monthly)}/month of SIPs. ${R.split_note || ""}`),
+  if (R && (R.freed_now || R.freed_monthly || (R.picks && R.picks.length))) {
+    const freed = (R.freed_now || R.freed_monthly) ? `Freed up: ${inr(R.freed_now)} now + ${inr(R.freed_monthly)}/month of SIPs. ` : "";
+    out.push(h("div", { class: "card" }, h("h2", {}, (R.freed_now || R.freed_monthly) ? "Where could that money go?" : "Today's stock ideas"),
+      h("p", { class: "mute small" }, `${freed}Budget ${inr(R.budget)}. ${R.split_note || ""}`),
       R.core_suggestion ? h("p", {}, R.core_suggestion) : null, R.note ? h("div", { class: "notice" }, R.note) : null,
       R.picks.length ? [h("h3", {}, "Optional stock ideas (satellite)"), R.picks.map((p) => h("div", { class: "row sb small" }, h("span", {}, h("strong", {}, p.symbol), ` ${p.qty} sh ≈ ${inr(p.amount)}`),
         h("span", { class: "mute" }, `stop ₹${p.stop} · risk ${inr(p.max_loss)} · conv ${p.confidence}`)))] : null));

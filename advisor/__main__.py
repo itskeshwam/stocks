@@ -4,12 +4,14 @@ import argparse
 import getpass
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 import threading
 import time
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 
 from . import __version__
@@ -199,16 +201,53 @@ def _task_exists() -> bool:
         return False
 
 
-def _create_task() -> tuple[bool, str]:
+MORNING_IST = "09:20"  # just after the 09:15 NSE open, so a market holiday can be detected from live data
+
+
+def _local_time_for_ist(hhmm: str) -> tuple[str, bool]:
+    """Convert an India-time HH:MM to this PC's local HH:MM. Second value: True if it falls on a different calendar day."""
+    from .market import IST
+    h, m = (int(x) for x in hhmm.split(":"))
+    ist = datetime.now(IST).replace(hour=h, minute=m, second=0, microsecond=0)
+    loc = ist.astimezone()
+    return loc.strftime("%H:%M"), loc.date() != ist.date()
+
+
+def _create_task(at_ist: str = MORNING_IST) -> tuple[bool, str]:
     pyw = Path(sys.executable).with_name("pythonw.exe")
     exe = pyw if pyw.exists() else Path(sys.executable)
+    local, _ = _local_time_for_ist(at_ist)
     script = (
         "$a=New-ScheduledTaskAction -Execute $env:SA_EXE -Argument '-m advisor alerts' -WorkingDirectory $env:SA_DIR;"
-        "$t=New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 4:15PM;"
-        "$s=New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries;"
+        "$at=[datetime]::ParseExact($env:SA_TIME,'HH:mm',[Globalization.CultureInfo]::InvariantCulture);"
+        "$t=New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At $at;"
+        "$s=New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+        "-ExecutionTimeLimit (New-TimeSpan -Hours 1);"
         f"Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $a -Trigger $t -Settings $s -Force -ErrorAction Stop | Out-Null"
     )
-    return _powershell(script, SA_EXE=str(exe), SA_DIR=str(ROOT))
+    return _powershell(script, SA_EXE=str(exe), SA_DIR=str(ROOT), SA_TIME=local)
+
+
+def cmd_schedule(a):
+    if os.name != "nt":
+        print("Scheduling is only built in for Windows. On other systems use cron: 50 3 * * 1-5  python -m advisor alerts")
+        return 1
+    if a.remove:
+        r = subprocess.run(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"], capture_output=True, text=True)
+        print("Removed the scheduled task." if r.returncode == 0 else (r.stderr or r.stdout).strip())
+        return 0 if r.returncode == 0 else 1
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", a.time):
+        print("Time must look like 09:20 (24-hour, India time).")
+        return 1
+    local, crossed = _local_time_for_ist(a.time)
+    ok, msg = _create_task(a.time)
+    if not ok:
+        print(f"Could not create the task: {msg}")
+        return 1
+    print(f"Scheduled: Mon-Fri at {a.time} India time (= {local} on this PC). If the PC is off then, it runs when it next starts.")
+    if crossed:
+        print("Warning: this PC's time zone puts that on a different calendar day, so the Mon-Fri days may be off by one.")
+    return 0
 
 
 def _create_shortcut() -> tuple[bool, str]:
@@ -244,10 +283,10 @@ def cmd_setup(a):
             print("  Skipped. You can do this later with setup.bat.")
 
         if os.name == "nt":
-            print("\n--- Step 3: daily portfolio check (optional) ---")
+            print("\n--- Step 3: morning ideas + portfolio check (optional) ---")
             if _task_exists():
-                print("  The 4:15 PM weekday check is already scheduled.")
-            elif _yes_no("  Check your portfolio at 4:15 PM on weekdays (runs when this PC is on)?", default=True):
+                print("  The weekday morning message is already scheduled (change it with: python -m advisor schedule --time 09:20).")
+            elif _yes_no(f"  Send today's 3 stock ideas + portfolio alerts at {MORNING_IST} on market days (runs when this PC is on)?", default=True):
                 ok, msg = _create_task()
                 print("  Scheduled task created." if ok else f"  Could not create it: {msg}")
 
@@ -300,9 +339,24 @@ def cmd_serve(a):
 
 
 # ---------------------------------------------------------------- reports
+def _market_gate(force: bool) -> bool:
+    """True if a morning message may be sent today. Weekends and NSE holidays are skipped unless --force."""
+    from . import market
+    ok, why = market.market_status(probe=not force, wait=not force)   # --force never waits or probes
+    if ok:
+        return True
+    if force:
+        print(f"Note: {why} - sending anyway because of --force.")
+        return True
+    print(f"Nothing sent: {why}. (Run with --force to send anyway.)")
+    return False
+
+
 def cmd_scan(a):
     from . import notify, scanner
     from .server import get_settings
+    if a.notify and not _market_gate(a.force):
+        return 0
     res = scanner.run_scan(get_settings() if not a.ci else None, log=print)
     print(f"Scanned {res['scored']} liquid stocks in {res['seconds']}s. Market: {res['regime'].get('label')}")
     for b in res["buys"][:10]:
@@ -317,9 +371,19 @@ def cmd_scan(a):
 
 def _fresh_scan(settings: dict, max_age_h: float = 20):
     """Reuse a recent scan, otherwise run a new one; fall back to the old one if the network fails."""
-    from . import scanner
+    from . import market, scanner
     scan, age = scanner.load_scan(), scanner.scan_age_hours()
-    if scan is None or age is None or age > max_age_h:
+    stale = scan is None or age is None or age > max_age_h
+    if not stale:
+        # a scan made mid-session (or before the last close) is built on an older bar than the newest completed day
+        bars = []
+        for b in scan.get("buys", []):
+            try:
+                bars.append(datetime.fromisoformat(b["as_of"]).date())
+            except (KeyError, TypeError, ValueError):
+                pass
+        stale = bool(bars) and max(bars) < market.last_completed_session()
+    if stale:
         print("Refreshing the market scan (a few minutes)...")
         try:
             scan = scanner.run_scan(settings, log=print)
@@ -355,14 +419,58 @@ def cmd_budget(a):
     return 0
 
 
+SEEN_GAP_DAYS = 5     # an idea absent longer than this counts as new again (covers a long weekend plus a holiday)
+SEEN_KEEP_DAYS = 30
+
+
+def _read_seen(path) -> dict:
+    """The idea history as {symbol: {"first": iso, "last": iso}}; anything malformed is ignored, never fatal."""
+    from . import vault
+    try:
+        raw = vault.read_json(path, {})
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for sym, h in raw.items():
+        try:
+            datetime.fromisoformat(h["first"])
+            datetime.fromisoformat(h["last"])
+            out[str(sym)] = {"first": h["first"], "last": h["last"]}
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _first_seen(path, today) -> dict[str, str]:
+    """{symbol: ISO date first suggested}, only for ideas seen within the last SEEN_GAP_DAYS days."""
+    return {s: h["first"] for s, h in _read_seen(path).items()
+            if (today - datetime.fromisoformat(h["last"]).date()).days <= SEEN_GAP_DAYS}
+
+
+def _save_seen(path, symbols, today) -> None:
+    from . import vault
+    hist = _read_seen(path)
+    seen = _first_seen(path, today)
+    for s in symbols:
+        hist[s] = {"first": seen.get(s, today.isoformat()), "last": today.isoformat()}
+    hist = {s: h for s, h in hist.items() if (today - datetime.fromisoformat(h["last"]).date()).days <= SEEN_KEEP_DAYS}
+    vault.write_json(path, hist)
+
+
 def cmd_alerts(a):
-    from . import analysis, notify, portfolio, vault
+    from . import analysis, market, notify, portfolio, vault
     from .config import data_dir
     from .server import get_settings
+    if not _market_gate(a.force):
+        return 0
     pf = portfolio.load()
     if not (pf.get("stocks") or pf.get("mfs")):
         print("No portfolio imported yet.")
         return 0
+    today = market.now_ist().date()
+    seen_p = data_dir() / "ideas_seen.sav"
     cfg = get_settings()
     scan = _fresh_scan(cfg)
     res = analysis.analyze_portfolio(pf, cfg, scan, with_news=False)
@@ -380,24 +488,32 @@ def cmd_alerts(a):
         new_state[key] = act if bad else ""
         if bad and state.get(key) != act:
             alerts.append({"name": it["name"], "level": v.get("urgency", "medium"), "text": f"{act}. {_short((v.get('why') or [''])[0], 170)}"})
-    parts = []
+    parts, shown = [], []
     if alerts:
         parts.append(notify.format_alerts(alerts))
     if scan and scan.get("buys") and not a.no_ideas:
         ideas = res.get("redeploy") or {}
         held = {i["symbol"] for i in res["stocks"] if i.get("symbol")}
-        parts.append(notify.format_ideas(scan, ideas.get("picks"), ideas.get("budget") or 0, held,
-                                         extra_cash=float(cfg.get("capital") or 0)))
+        budget = ideas.get("budget") or 0
+        picks = ideas.get("picks")
+        shown = [b["symbol"] for b, _ in notify.choose_ideas(scan, picks, budget, held)]
+        parts.append(notify.format_ideas(scan, picks, budget, held, extra_cash=float(cfg.get("capital") or 0),
+                                         first_seen=_first_seen(seen_p, today), today=today, freed=float(ideas.get("freed_now") or 0)))
     if not parts:
         vault.write_json(state_p, new_state)
         print("Nothing to send today.")
         return 0
     msg = "\n\n".join(parts)
     print(msg)
+    if a.dry_run:
+        print("\n(dry run: nothing was sent and nothing was remembered)")
+        return 0
     sent = notify.send(msg)
     print("Telegram:", "sent" if sent else f"NOT sent ({notify.last_error})")
     if sent or not notify.configured():
         vault.write_json(state_p, new_state)  # only remember alerts that were actually delivered
+        if shown:
+            _save_seen(seen_p, shown, today)
     return 0 if sent else 1
 
 
@@ -476,10 +592,17 @@ def main(argv=None):
     s = sub.add_parser("scan")
     s.add_argument("--notify", action="store_true")
     s.add_argument("--ci", action="store_true", help="no local data")
+    s.add_argument("--force", action="store_true", help="with --notify: send even on a weekend or market holiday")
     s.set_defaults(fn=cmd_scan)
-    s = sub.add_parser("alerts", help="send sell alerts + today's buy ideas to Telegram")
+    s = sub.add_parser("alerts", help="send sell alerts + today's 3 stock ideas to Telegram (market days only)")
     s.add_argument("--no-ideas", action="store_true", help="only send sell alerts")
+    s.add_argument("--force", action="store_true", help="send even on a weekend or market holiday")
+    s.add_argument("--dry-run", action="store_true", help="show the message but do not send or remember anything")
     s.set_defaults(fn=cmd_alerts)
+    s = sub.add_parser("schedule", help="set when the morning message is sent (Windows)")
+    s.add_argument("--time", default=MORNING_IST, help="India time, 24h HH:MM (default 09:20)")
+    s.add_argument("--remove", action="store_true", help="delete the scheduled task")
+    s.set_defaults(fn=cmd_schedule)
     s = sub.add_parser("budget", help="show or set the extra cash you can invest (INR)")
     s.add_argument("amount", nargs="?", type=float)
     s.set_defaults(fn=cmd_budget)
