@@ -11,7 +11,6 @@ import re
 import zipfile
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any
 
 from . import vault
 from .config import data_dir

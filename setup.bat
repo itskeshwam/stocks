@@ -1,55 +1,74 @@
 @echo off
-setlocal enabledelayedexpansion
+setlocal
 cd /d "%~dp0"
 title Stock Advisor setup
 echo ============================================
-echo   Stock Advisor - one-time setup
+echo   Stock Advisor - setup (safe to re-run)
 echo ============================================
 echo.
 
+rem ---- 1. find a real Python 3.11+ (ignores the Microsoft Store placeholder "python.exe")
 set "PY="
-where py >nul 2>nul && set "PY=py -3"
-if not defined PY ( where python >nul 2>nul && set "PY=python" )
-if not defined PY (
-  echo Python was not found. Install Python 3.11 or newer from https://www.python.org/downloads/
-  echo IMPORTANT: tick "Add python.exe to PATH" in the installer, then run setup.bat again.
-  pause & exit /b 1
+for %%C in ("py -3" "python" "python3") do (
+  if not defined PY (
+    %%~C -c "import sys; sys.exit(0 if sys.version_info>=(3,11) else 1)" >nul 2>nul && set "PY=%%~C"
+  )
 )
-%PY% -c "import sys; sys.exit(0 if sys.version_info>=(3,11) else 1)"
-if errorlevel 1 (
-  echo Python 3.11 or newer is required. Please install it from https://www.python.org/downloads/
-  pause & exit /b 1
+if not defined PY (
+  echo Python 3.11 or newer was not found.
+  echo   Install it from https://www.python.org/downloads/ and tick "Add python.exe to PATH",
+  echo   then double-click setup.bat again.
+  echo.
+  pause
+  exit /b 1
 )
 
+rem ---- 2. private environment (rebuilt automatically if it is broken or was copied from another PC)
+if exist ".venv\Scripts\python.exe" (
+  ".venv\Scripts\python.exe" -c "import sys" >nul 2>nul || (
+    echo Existing environment is broken - rebuilding it...
+    rmdir /s /q ".venv"
+  )
+)
 if not exist ".venv\Scripts\python.exe" (
   echo Creating private Python environment...
-  %PY% -m venv .venv || ( echo Failed to create environment & pause & exit /b 1 )
+  %PY% -m venv .venv
+  if errorlevel 1 (
+    echo Could not create the environment.
+    pause
+    exit /b 1
+  )
 )
+
 echo Installing packages (1-3 minutes the first time)...
-".venv\Scripts\python.exe" -m pip install --upgrade pip -q
-".venv\Scripts\python.exe" -m pip install -r requirements.txt -q || ( echo Package install failed. Check your internet and retry. & pause & exit /b 1 )
+".venv\Scripts\python.exe" -m pip install --upgrade pip --disable-pip-version-check >nul 2>nul
+".venv\Scripts\python.exe" -m pip install -r requirements.txt --disable-pip-version-check > setup.log 2>&1
+if errorlevel 1 (
+  type setup.log
+  echo.
+  echo Package install failed ^(details above, also saved in setup.log^).
+  echo Check your internet connection / proxy and run setup.bat again.
+  pause
+  exit /b 1
+)
+del setup.log >nul 2>nul
 
+rem ---- 3. guided questions (password, Telegram, daily check, shortcut)
 echo.
-echo --- Step 1: choose a password for your dashboard ---
-".venv\Scripts\python.exe" -m advisor set-password || ( pause & exit /b 1 )
-
-echo.
-choice /c YN /m "Step 2: connect Telegram alerts now"
-if errorlevel 2 goto skiptg
-".venv\Scripts\python.exe" -m advisor telegram-setup
-:skiptg
-
-echo.
-choice /c YN /m "Step 3: run a daily portfolio check at 4:15 PM on weekdays (runs when this PC is on)"
-if errorlevel 2 goto skipsched
-set "PYW=%~dp0.venv\Scripts\pythonw.exe"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$a=New-ScheduledTaskAction -Execute '%PYW%' -Argument '-m advisor alerts' -WorkingDirectory '%~dp0'; $t=New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 4:15PM; $s=New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; Register-ScheduledTask -TaskName 'StockAdvisorAlerts' -Action $a -Trigger $t -Settings $s -Force | Out-Null; Write-Host 'Scheduled task created.'"
-:skipsched
+".venv\Scripts\python.exe" -m advisor setup
+if errorlevel 1 (
+  pause
+  exit /b 1
+)
 
 echo.
 echo ============================================
 echo   Setup complete.
 echo   Start the dashboard any time with run.bat
+echo   (or the "Stock Advisor" shortcut on your Desktop).
 echo   Phone access: see README.md, section "Use it on your phone"
 echo ============================================
-pause
+echo.
+choice /c YN /n /m "Start the dashboard now? [Y/N] "
+if errorlevel 2 exit /b 0
+call run.bat

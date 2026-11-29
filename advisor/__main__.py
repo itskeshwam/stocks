@@ -3,40 +3,303 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
+import socket
+import subprocess
 import sys
-from datetime import date
+import threading
+import time
+import webbrowser
+from pathlib import Path
 
 from . import __version__
+
+TASK_NAME = "StockAdvisorAlerts"
+ROOT = Path(__file__).resolve().parent.parent
+
+
+# ---------------------------------------------------------------- console helpers
+def _flush_input() -> None:
+    """Throw away keystrokes already waiting in the console.
+
+    The classic bug: `choice` in a .bat file reads only "Y" and leaves the Enter key in the
+    buffer, so the next prompt instantly receives an empty line and moves on before the user
+    can paste anything.
+    """
+    try:
+        if os.name == "nt":
+            import msvcrt
+            while msvcrt.kbhit():
+                msvcrt.getwch()
+        elif sys.stdin and sys.stdin.isatty():
+            import termios
+            termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    except Exception:
+        pass
+
+
+def _ask(prompt: str) -> str:
+    _flush_input()
+    return input(prompt).strip()
+
+
+def _yes_no(question: str, default: bool = True) -> bool:
+    hint = "Y/n" if default else "y/N"
+    while True:
+        a = _ask(f"{question} [{hint}]: ").lower()
+        if not a:
+            return default
+        if a in ("y", "yes"):
+            return True
+        if a in ("n", "no"):
+            return False
+        print("  Please type y or n.")
+
+
+def _port_open(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def _is_our_app(port: int) -> bool:
+    import requests
+    try:
+        r = requests.get(f"http://127.0.0.1:{port}/api/health", timeout=2)
+        return r.ok and "password_set" in r.json()
+    except (requests.RequestException, ValueError):
+        return False
+
+
+# ---------------------------------------------------------------- password
+def _prompt_new_password() -> None:
+    from . import security
+    print("Choose a dashboard password (at least 10 characters).")
+    print("Typing is hidden. To paste: right-click in this window (or Ctrl+V / Ctrl+Shift+V).")
+    while True:
+        _flush_input()
+        p1 = getpass.getpass("  New password: ")
+        p2 = getpass.getpass("  Repeat password: ")
+        if p1 != p2:
+            print("  Passwords do not match, try again.")
+            continue
+        try:
+            security.set_password(p1)
+        except ValueError as e:
+            print(f"  {e}")
+            continue
+        print("  Password saved (salted scrypt hash, never stored in plain text).")
+        return
 
 
 def cmd_set_password(a):
     from . import security
-    while True:
-        p1 = getpass.getpass("Choose a dashboard password (10+ characters): ")
-        p2 = getpass.getpass("Repeat password: ")
-        if p1 != p2:
-            print("Passwords do not match.")
+    if security.password_is_set() and not _yes_no("A password is already set. Replace it?", default=False):
+        print("Kept the existing password.")
+        return 0
+    _prompt_new_password()
+    return 0
+
+
+# ---------------------------------------------------------------- telegram
+def _telegram_wizard() -> bool:
+    """Interactive Telegram connection. Returns True when a working connection was saved."""
+    from . import notify
+    print("  1) In Telegram, open @BotFather, send  /newbot  and follow the steps.")
+    print("     It finally shows a token that looks like  123456789:AAH-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+    bot = None
+    token = ""
+    for _ in range(4):
+        raw = _ask("  2) Paste the token here and press Enter (type 'skip' to cancel): ")
+        if raw.lower() in ("skip", "s", "q"):
+            return False
+        token = notify.clean_token(raw)
+        if not token:
+            print("     Nothing was entered. Right-click in this window to paste, then press Enter.")
             continue
+        if not notify.token_looks_valid(token):
+            print("     That does not look like a bot token (expected digits, a colon, then ~35 letters/numbers).")
+            continue
+        bot, err = notify.get_me(token)
+        if bot:
+            break
+        print(f"     {err}")
+    if not bot:
+        print("  Could not verify a token. Run setup.bat again whenever you are ready.")
+        return False
+
+    uname = bot.get("username") or "your_bot"
+    print(f"     Token accepted: your bot is @{uname}")
+    print(f"  3) Open  https://t.me/{uname}  in Telegram, press START, and send any message (for example: hi).")
+    chat = None
+    for _ in range(4):
+        ans = _ask("     When you have sent it, press Enter here (or paste your numeric chat ID, or 'skip'): ")
+        if ans.lower() in ("skip", "s", "q"):
+            return False
+        if ans:
+            if notify.CHAT_ID_RE.match(ans):
+                chat = ans
+                break
+            print("     A chat ID is a number such as 123456789. Leave it empty and press Enter to auto-detect instead.")
+            continue
+        print("     Looking for your message", end="", flush=True)
         try:
-            security.set_password(p1)
-            print("Password saved (stored as a salted scrypt hash, never in plain text).")
-            return 0
+            chat = notify.discover_chat_id(token, wait_s=30, on_wait=lambda: print(".", end="", flush=True))
         except ValueError as e:
-            print(e)
+            print(f"\n     {e}")
+            return False
+        print()
+        if chat:
+            break
+        print(f"     No message found yet. Make sure you opened @{uname}, pressed START and sent a message, then try again.")
+    if not chat:
+        print("  Could not detect your chat ID. Tip: message @userinfobot in Telegram to see your ID, then run setup.bat again.")
+        return False
+
+    notify.save_credentials(token, chat)
+    if notify.send("✅ Stock Advisor is connected. You will get daily scans and portfolio alerts here.", token, chat):
+        print("  Test message sent - check Telegram!")
+    else:
+        print(f"  Saved, but the test message failed: {notify.last_error}")
+    print()
+    print("  Optional (daily scan while your PC is off): add these two GitHub repository secrets")
+    print("  (Settings > Secrets and variables > Actions):")
+    print("     TELEGRAM_BOT_TOKEN = the token you pasted")
+    print(f"     TELEGRAM_CHAT_ID   = {chat}")
+    return True
+
+
+def cmd_telegram(a):
+    try:
+        ok = _telegram_wizard()
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled.")
+        return 1
+    return 0 if ok else 1
+
+
+# ---------------------------------------------------------------- windows extras (scheduled task, shortcut)
+def _powershell(script: str, **env) -> tuple[bool, str]:
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                           capture_output=True, text=True, timeout=60, env={**os.environ, **env})
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def _task_exists() -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        return subprocess.run(["schtasks", "/Query", "/TN", TASK_NAME], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _create_task() -> tuple[bool, str]:
+    pyw = Path(sys.executable).with_name("pythonw.exe")
+    exe = pyw if pyw.exists() else Path(sys.executable)
+    script = (
+        "$a=New-ScheduledTaskAction -Execute $env:SA_EXE -Argument '-m advisor alerts' -WorkingDirectory $env:SA_DIR;"
+        "$t=New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 4:15PM;"
+        "$s=New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries;"
+        f"Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $a -Trigger $t -Settings $s -Force -ErrorAction Stop | Out-Null"
+    )
+    return _powershell(script, SA_EXE=str(exe), SA_DIR=str(ROOT))
+
+
+def _create_shortcut() -> tuple[bool, str]:
+    script = (
+        "$d=[Environment]::GetFolderPath('Desktop');"
+        "$w=New-Object -ComObject WScript.Shell;"
+        "$l=$w.CreateShortcut((Join-Path $d 'Stock Advisor.lnk'));"
+        "$l.TargetPath=$env:SA_BAT;$l.WorkingDirectory=$env:SA_DIR;$l.IconLocation='shell32.dll,13';$l.Save()"
+    )
+    return _powershell(script, SA_BAT=str(ROOT / "run.bat"), SA_DIR=str(ROOT))
+
+
+# ---------------------------------------------------------------- guided setup
+def cmd_setup(a):
+    from . import notify, security
+    try:
+        print("--- Step 1: dashboard password ---")
+        if security.password_is_set():
+            print("  A password is already set.")
+            if _yes_no("  Change it?", default=False):
+                _prompt_new_password()
+        else:
+            _prompt_new_password()
+
+        print("\n--- Step 2: Telegram alerts (optional) ---")
+        if notify.configured():
+            print("  Telegram is already connected.")
+            if _yes_no("  Connect a different bot?", default=False):
+                _telegram_wizard()
+        elif _yes_no("  Connect Telegram alerts now?", default=True):
+            _telegram_wizard()
+        else:
+            print("  Skipped. You can do this later with setup.bat.")
+
+        if os.name == "nt":
+            print("\n--- Step 3: daily portfolio check (optional) ---")
+            if _task_exists():
+                print("  The 4:15 PM weekday check is already scheduled.")
+            elif _yes_no("  Check your portfolio at 4:15 PM on weekdays (runs when this PC is on)?", default=True):
+                ok, msg = _create_task()
+                print("  Scheduled task created." if ok else f"  Could not create it: {msg}")
+
+            print("\n--- Step 4: desktop shortcut (optional) ---")
+            if _yes_no("  Add a 'Stock Advisor' shortcut to your Desktop?", default=True):
+                ok, msg = _create_shortcut()
+                print("  Shortcut added." if ok else f"  Could not create it: {msg}")
+    except (KeyboardInterrupt, EOFError):
+        print("\nSetup interrupted. Run setup.bat again to continue; finished steps are skipped.")
+        return 1
+    return 0
+
+
+# ---------------------------------------------------------------- server
+def _open_when_ready(url: str, port: int) -> None:
+    for _ in range(120):
+        if _port_open(port):
+            webbrowser.open(url)
+            return
+        time.sleep(0.5)
 
 
 def cmd_serve(a):
     import uvicorn
     from . import security
-    if not security.password_is_set():
-        print("No password set. Run:  python -m advisor set-password")
+    url = f"http://localhost:{a.port}"
+    if _port_open(a.port):
+        if _is_our_app(a.port):
+            print(f"Stock Advisor is already running - opening {url}")
+            if not a.no_browser:
+                webbrowser.open(url)
+            return 0
+        print(f"Port {a.port} is used by another program. Close it, or run:  python -m advisor serve --port {a.port + 1}")
         return 1
+    if not security.password_is_set():
+        if not sys.stdin or not sys.stdin.isatty():
+            print("No password set. Run setup.bat (or: python -m advisor set-password)")
+            return 1
+        print("First, choose a password for your dashboard.")
+        try:
+            _prompt_new_password()
+        except (KeyboardInterrupt, EOFError):
+            return 1
     host = "127.0.0.1"  # never bind to 0.0.0.0: use Tailscale for phone access
-    print(f"Stock Advisor running at http://127.0.0.1:{a.port}  (Ctrl+C to stop)")
+    print(f"Stock Advisor running at {url}  (leave this window open; Ctrl+C to stop)")
+    if not a.no_browser:
+        threading.Thread(target=_open_when_ready, args=(url, a.port), daemon=True).start()
     uvicorn.run("advisor.server:app", host=host, port=a.port, log_level="warning", server_header=False)
     return 0
 
 
+# ---------------------------------------------------------------- reports
 def cmd_scan(a):
     from . import notify, scanner
     from .server import get_settings
@@ -46,19 +309,63 @@ def cmd_scan(a):
         print(f"  {b['symbol']:<12} score {b['score']:>5.1f}  {b['action']:<14} conf {b['confidence']['score']}")
     if a.notify:
         ok = notify.send(notify.format_scan(res))
-        print("Telegram:", "sent" if ok else "NOT sent (not configured?)")
+        print("Telegram:", "sent" if ok else f"NOT sent ({notify.last_error})")
+        if not ok and a.ci and notify.configured():
+            return 1  # secrets exist but are wrong: turn the GitHub Action red so it gets noticed
+    return 0
+
+
+def _fresh_scan(settings: dict, max_age_h: float = 20):
+    """Reuse a recent scan, otherwise run a new one; fall back to the old one if the network fails."""
+    from . import scanner
+    scan, age = scanner.load_scan(), scanner.scan_age_hours()
+    if scan is None or age is None or age > max_age_h:
+        print("Refreshing the market scan (a few minutes)...")
+        try:
+            scan = scanner.run_scan(settings, log=print)
+        except Exception as e:
+            print(f"Scan failed ({type(e).__name__}); using the previous one." if scan else f"Scan failed ({type(e).__name__}).")
+    return scan
+
+
+def _short(text: str, n: int) -> str:
+    """Trim to n characters at a sentence or word boundary (never mid-word)."""
+    text = (text or "").strip()
+    if len(text) <= n:
+        return text
+    cut = text[:n]
+    end = max(cut.rfind(". "), cut.rfind("; "))
+    if end > n * 0.5:
+        return cut[:end + 1]
+    return cut.rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def cmd_budget(a):
+    from . import vault
+    from .server import get_settings, settings_path
+    s = get_settings()
+    if a.amount is None:
+        print(f"Investable cash: Rs {s['capital']:,.0f}  (set it with: python -m advisor budget 50000)")
+        return 0
+    if not 0 <= a.amount <= 1e9:
+        print("Enter an amount between 0 and 1,000,000,000.")
+        return 1
+    vault.write_json(settings_path(), {**s, "capital": float(a.amount)})
+    print(f"Saved. Extra cash available to invest: Rs {a.amount:,.0f}")
     return 0
 
 
 def cmd_alerts(a):
-    from . import analysis, notify, portfolio, scanner, vault
+    from . import analysis, notify, portfolio, vault
     from .config import data_dir
     from .server import get_settings
     pf = portfolio.load()
     if not (pf.get("stocks") or pf.get("mfs")):
         print("No portfolio imported yet.")
         return 0
-    res = analysis.analyze_portfolio(pf, get_settings(), scanner.load_scan(), with_news=False)
+    cfg = get_settings()
+    scan = _fresh_scan(cfg)
+    res = analysis.analyze_portfolio(pf, cfg, scan, with_news=False)
     state_p = data_dir() / "alerts_state.sav"
     state = vault.read_json(state_p, {}) or {}
     alerts, new_state = [], {}
@@ -72,15 +379,26 @@ def cmd_alerts(a):
         bad = act.startswith(("SELL", "EXIT")) or (act.startswith("TRIM") and v.get("urgency") != "low")
         new_state[key] = act if bad else ""
         if bad and state.get(key) != act:
-            alerts.append({"name": it["name"], "level": v.get("urgency", "medium"), "text": f"{act}. {(v.get('why') or [''])[0][:160]}"})
-    vault.write_json(state_p, new_state)
-    if not alerts:
-        print("No new alerts.")
+            alerts.append({"name": it["name"], "level": v.get("urgency", "medium"), "text": f"{act}. {_short((v.get('why') or [''])[0], 170)}"})
+    parts = []
+    if alerts:
+        parts.append(notify.format_alerts(alerts))
+    if scan and scan.get("buys") and not a.no_ideas:
+        ideas = res.get("redeploy") or {}
+        held = {i["symbol"] for i in res["stocks"] if i.get("symbol")}
+        parts.append(notify.format_ideas(scan, ideas.get("picks"), ideas.get("budget") or 0, held,
+                                         extra_cash=float(cfg.get("capital") or 0)))
+    if not parts:
+        vault.write_json(state_p, new_state)
+        print("Nothing to send today.")
         return 0
-    msg = notify.format_alerts(alerts)
+    msg = "\n\n".join(parts)
     print(msg)
-    print("Telegram:", "sent" if notify.send(msg) else "NOT sent")
-    return 0
+    sent = notify.send(msg)
+    print("Telegram:", "sent" if sent else f"NOT sent ({notify.last_error})")
+    if sent or not notify.configured():
+        vault.write_json(state_p, new_state)  # only remember alerts that were actually delivered
+    return 0 if sent else 1
 
 
 def cmd_analyze(a):
@@ -123,36 +441,65 @@ def cmd_backtest(a):
     return 0
 
 
-def cmd_telegram(a):
-    from . import notify
-    print("1) In Telegram open @BotFather, send /newbot, follow the steps, copy the token it gives you.")
-    token = getpass.getpass("2) Paste the bot token here (input hidden): ").strip()
-    print("3) Now open your new bot in Telegram and send it any message (e.g. 'hi'). Waiting up to 2 minutes...")
-    chat = notify.discover_chat_id(token)
-    if not chat:
-        print("Did not see a message. Try again.")
-        return 1
-    notify.save_credentials(token, chat)
-    ok = notify.send("✅ Stock Advisor is connected. You will get daily scans and portfolio alerts here.")
-    print("Test message:", "sent!" if ok else "failed")
-    print("For the cloud daily scan, add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID as GitHub repository secrets (see README).")
-    print(f"Your chat id is {chat}")
-    return 0
+# ---------------------------------------------------------------- entry
+def _prepare_streams(cmd: str) -> None:
+    """Make output safe: no crashes on emoji in legacy consoles, and no lost errors under pythonw."""
+    for name in ("stdout", "stderr"):
+        s = getattr(sys, name)
+        if s is not None and hasattr(s, "reconfigure"):
+            try:
+                s.reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+    if sys.stderr is None or sys.stdout is None:  # started by the scheduled task (pythonw): keep tracebacks
+        try:
+            from .config import data_dir
+            log = data_dir() / "alerts.log"
+            mode = "w" if log.exists() and log.stat().st_size > 512 * 1024 else "a"
+            err = open(log, mode, encoding="utf-8", buffering=1)
+            err.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} {cmd} ===\n")
+            sys.stderr = sys.stderr or err
+            sys.stdout = sys.stdout or open(os.devnull, "w")  # never write holdings to a plain-text log
+        except OSError:
+            pass
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="advisor", description=f"Stock Advisor {__version__} - research aid, not financial advice")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("setup", help="guided first-time setup").set_defaults(fn=cmd_setup)
     sub.add_parser("set-password").set_defaults(fn=cmd_set_password)
-    s = sub.add_parser("serve"); s.add_argument("--port", type=int, default=8765); s.set_defaults(fn=cmd_serve)
-    s = sub.add_parser("scan"); s.add_argument("--notify", action="store_true"); s.add_argument("--ci", action="store_true", help="no local data"); s.set_defaults(fn=cmd_scan)
-    sub.add_parser("alerts").set_defaults(fn=cmd_alerts)
-    s = sub.add_parser("analyze"); s.add_argument("symbol"); s.set_defaults(fn=cmd_analyze)
-    s = sub.add_parser("import"); s.add_argument("files", nargs="+"); s.set_defaults(fn=cmd_import)
-    s = sub.add_parser("backtest"); s.add_argument("--limit", type=int, default=0); s.set_defaults(fn=cmd_backtest)
+    s = sub.add_parser("serve")
+    s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--no-browser", action="store_true")
+    s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("scan")
+    s.add_argument("--notify", action="store_true")
+    s.add_argument("--ci", action="store_true", help="no local data")
+    s.set_defaults(fn=cmd_scan)
+    s = sub.add_parser("alerts", help="send sell alerts + today's buy ideas to Telegram")
+    s.add_argument("--no-ideas", action="store_true", help="only send sell alerts")
+    s.set_defaults(fn=cmd_alerts)
+    s = sub.add_parser("budget", help="show or set the extra cash you can invest (INR)")
+    s.add_argument("amount", nargs="?", type=float)
+    s.set_defaults(fn=cmd_budget)
+    s = sub.add_parser("analyze")
+    s.add_argument("symbol")
+    s.set_defaults(fn=cmd_analyze)
+    s = sub.add_parser("import")
+    s.add_argument("files", nargs="+")
+    s.set_defaults(fn=cmd_import)
+    s = sub.add_parser("backtest")
+    s.add_argument("--limit", type=int, default=0)
+    s.set_defaults(fn=cmd_backtest)
     sub.add_parser("telegram-setup").set_defaults(fn=cmd_telegram)
     a = ap.parse_args(argv)
-    return a.fn(a)
+    _prepare_streams(a.cmd)
+    try:
+        return a.fn(a)
+    except KeyboardInterrupt:
+        print("\nStopped.")
+        return 130
 
 
 if __name__ == "__main__":

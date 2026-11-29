@@ -5,9 +5,9 @@ Research tool for Indian stocks and mutual funds. It scans the Nifty 500, scores
 > **Not investment advice. No tool can guarantee profit.** See "How good is it?" below.
 
 ## 1. Install (Windows, once)
-1. Download/clone this repo to your PC, double-click **`setup.bat`**.
-2. It installs everything, asks for a dashboard password (10+ characters), and optionally sets up Telegram alerts and a daily check.
-3. Start the dashboard any time with **`run.bat`** (opens http://localhost:8765).
+1. Download/clone this repo to your PC, double-click **`setup.bat`** (needs Python 3.11+; get it from python.org and tick "Add python.exe to PATH").
+2. It installs everything, then asks a few yes/no questions: dashboard password (10+ characters), Telegram alerts, a daily portfolio check, and a Desktop shortcut. Every step is optional and **setup is safe to re-run**: finished steps are skipped, and a broken environment is rebuilt automatically.
+3. Start the dashboard any time with **`run.bat`** or the Desktop shortcut. It opens http://localhost:8765 as soon as the server is ready. (If you run `run.bat` before setup, it starts setup for you.)
 
 ## 2. Import your Groww data
 In Groww: **Profile → Reports** and download these five files, then upload them together on the **Portfolio** tab:
@@ -22,9 +22,10 @@ The server only listens on `127.0.0.1`. To reach it from your iPhone/Android sec
 > Use your **personal** laptop for this. Work laptops are usually managed by your employer; keep your finances and a VPN off it.
 
 ## 4. Telegram alerts
-`setup.bat` walks you through creating a bot (@BotFather) and detects your chat ID automatically.
+`setup.bat` walks you through creating a bot (@BotFather), checks the token with Telegram, and detects your chat ID automatically (or you can paste the numeric ID yourself). The token is shown as you paste it so you can see it went in; type `skip` to cancel. Re-run just this part any time with `python -m advisor telegram-setup`.
 * **Daily market scan** (works even when your PC is off): runs on GitHub Actions in your *private* repo at 4:10 PM IST. Add two repo secrets: Settings → Secrets and variables → Actions → `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (the setup script prints the chat id). This job never sees your portfolio.
-* **Portfolio alerts** (SELL/EXIT signals on *your* holdings): run by a Windows scheduled task at 4:15 PM on weekdays when the PC is on. Only changes are sent.
+* **Daily digest** (SELL/EXIT alerts on *your* holdings **plus today's buy ideas**): run by a Windows scheduled task at 4:15 PM on weekdays when the PC is on. Each idea says how many shares to buy (≈ ₹ amount), where to enter, the stop-loss to sell at, profit targets, and the expected holding period (swing trade, ~2-6 weeks). Sizes respect your budget and the 1%-risk-per-idea rule. Sell alerts are only sent when they change.
+* **Your budget:** ideas are sized from cash freed by the EXIT suggestions plus the extra cash you set: `python -m advisor budget 50000` (or Settings in the dashboard).
 
 ## 5. Security model
 | Layer | What it does |
@@ -51,8 +52,11 @@ Re-run the study any time: `.venv\Scripts\python -m advisor backtest`.
 
 ## 7. Commands
 ```
-python -m advisor serve | scan [--notify] | alerts | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
-python -m pytest        # 56 tests
+python -m advisor setup | serve [--port N] [--no-browser] | scan [--notify] | alerts [--no-ideas] | budget [amount] | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
+python -m pytest        # 68 tests (needs: pip install -r requirements-dev.txt)
+```
+Troubleshooting: scheduled-alert errors are written to `%LOCALAPPDATA%\StockAdvisor\alerts.log`; a failed package install is saved to `setup.log`.
+```text
 ```
 
 ## 8. Tax notes (approximate, verify with a professional)

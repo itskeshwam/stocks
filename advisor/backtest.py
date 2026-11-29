@@ -9,7 +9,6 @@ trade-simulation summary. Caveats are stored alongside the numbers and shown in 
 from __future__ import annotations
 import json
 import time
-from pathlib import Path
 
 import numpy as np
 import pandas as pd

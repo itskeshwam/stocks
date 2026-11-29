@@ -1,6 +1,6 @@
 """Portfolio analysis: per-holding verdicts, allocation checks, tax-aware sell logic, action plan."""
 from __future__ import annotations
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any
 
 import numpy as np
