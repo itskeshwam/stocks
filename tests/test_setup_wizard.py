@@ -30,6 +30,12 @@ def test_clean_token_and_validation():
     assert not notify.token_looks_valid("hello")
 
 
+def test_env_credentials_tolerate_trailing_newline(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", GOOD_TOKEN + "\r\n")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1669691916\n")
+    assert notify.get_credentials() == (GOOD_TOKEN, "1669691916")
+
+
 def test_get_me_reports_bad_token(monkeypatch):
     monkeypatch.setattr(notify.requests, "get", lambda *a, **k: Resp(401, {"ok": False, "description": "Unauthorized"}))
     bot, err = notify.get_me(GOOD_TOKEN)

@@ -18,7 +18,9 @@ def _cfg_path():
 
 
 def get_credentials() -> tuple[str | None, str | None]:
-    tok, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+    # strip: secrets pasted into GitHub often carry a trailing newline, which turns the API URL into a 404
+    tok = clean_token(os.environ.get("TELEGRAM_BOT_TOKEN", ""))
+    chat = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
     if tok and chat:
         return tok, chat
     c = vault.read_json(_cfg_path(), None) or {}
