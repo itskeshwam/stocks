@@ -109,11 +109,11 @@ def fee_note(amount: float) -> str:
 
 # ---------------------------------------------------------------- weekend refresh reminder
 FILES = [
-    ("stock_holdings", "Stocks → Holdings Statement", "Stocks_Holdings_Statement_...", "REQUIRED every week"),
-    ("mf_holdings", "Mutual Funds → Holdings Statement", "Mutual_Funds_<id>_<dates>", "REQUIRED every week"),
-    ("stock_orders", "Stocks → Order History (01-04-2020 to today)", "Stocks_Order_History_...", "if you bought or sold this week"),
-    ("mf_orders", "Mutual Funds → Order History (01-04-2019 to today)", "Mutual_Funds_Order_History_...", "if a SIP or purchase ran this week"),
-    ("stock_pnl", "Stocks → P&amp;L Report (01-04-2019 to today)", "Stocks_PnL_Report_...", "once a month (tax details)"),
+    ("stock_holdings", "Stocks Holdings Statement", "needed every week"),
+    ("mf_holdings", "Mutual Funds Holdings Statement", "needed every week"),
+    ("stock_orders", "Stocks Order History", "only if you bought or sold"),
+    ("mf_orders", "Mutual Funds Order History", "only if a SIP or purchase ran"),
+    ("stock_pnl", "Stocks P&amp;L Report", "once a month"),
 ]
 
 
@@ -123,23 +123,17 @@ def _days_ago(iso: str | None, today: date) -> str:
     except ValueError:
         return "never"
     n = (today - d).days
-    return f"{d:%d %b} ({'today' if n == 0 else f'{n} day' + ('' if n == 1 else 's') + ' ago'})"
+    return f"{d:%d %b}" + ("" if n <= 0 else f", {n} day{'' if n == 1 else 's'} ago")
 
 
 def weekend_reminder(pf: dict | None, today: date, second: bool = False) -> str:
+    """Short weekend nudge: which Groww reports to download (and which are optional), and how to hand them over."""
     src = (pf or {}).get("sources", {}) if pf else {}
-    out = [f"<b>📅 {'Reminder: ' if second else ''}Weekend portfolio refresh (about 2 minutes)</b>",
-           "So I can check your real holdings, update your stop-losses and catch SELL signals, I need your latest Groww reports.", "",
-           "<b>In the Groww app:</b> profile icon (top-right) → <b>Reports</b>, then download:"]
-    for n, (kind, label, fname, when) in enumerate(FILES, 1):
-        out.append(f"{n}. <b>{label}</b> — {when}")
-        out.append(f"    file name starts with <code>{html.escape(fname)}</code> · last imported: {_days_ago(src.get(kind), today)}")
-    out += ["", "<b>Then give them to me. Pick ONE way:</b>",
-            "• <b>Easiest:</b> leave the files in your Downloads folder and reply here with <code>import</code>. I pick the newest file of each kind "
-            "(your PC must be on).",
-            "• Or open the dashboard (Desktop shortcut or run.bat) → <b>Portfolio</b> tab → upload the files.",
-            "", "Files stay on your PC. Your name, PAN and phone number are removed while importing. Importing only files 1 and 2 is fine.",
-            "", UI_NOTE]
+    out = [f"<b>📅 {'Reminder: ' if second else ''}Weekend: send me your Groww reports (2 min)</b>",
+           "Groww → profile icon (top-right) → <b>Reports</b> → download:"]
+    for n, (kind, label, when) in enumerate(FILES, 1):
+        out.append(f"{n}. <b>{label}</b> - {when} (last: {_days_ago(src.get(kind), today)})")
+    out += ["", "Then reply <code>import</code> here (files in Downloads, PC on), or upload them on the dashboard → Portfolio tab."]
     return "\n".join(out)
 
 

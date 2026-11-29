@@ -297,76 +297,98 @@ def _why(b: dict, n: int = 1) -> str:
     return esc("; ".join(pos[:n])) if pos else ""
 
 
+def _market_short(scan: dict, today: date) -> str:
+    """One line: market mood and the 'prices are last close' reminder."""
+    rg = scan.get("regime", {})
+    mood = esc(rg.get("label", "?"))
+    nifty = f" (Nifty {esc(rg.get('nifty'))})" if rg.get("nifty") not in (None, "?") else ""
+    dates = []
+    for b in scan.get("buys", []):
+        try:
+            dates.append(date.fromisoformat(b.get("as_of", "")))
+        except ValueError:
+            pass
+    stale = bool(dates) and max(dates) < today
+    note = (f"Prices = last close ({max(dates):%a %d %b}): check the live price first." if stale else "")
+    warn = " ⚠️ market is falling: go slow." if rg.get("bear") else ""
+    return f"Market: {mood}{nifty}.{warn} {note}".strip()
+
+
+def _pick_line(b: dict, n: int, tag: str = "") -> str:
+    """One pick on one line: what to buy near, target, stop-loss (all prices exactly as typed into Groww)."""
+    p = b.get("plan", {})
+    z = p.get("entry_zone") or [p.get("price"), p.get("price")]
+    close, lo, hi = _px(p.get("price"), up=True), _px(z[0], up=False), _px(z[1], up=True)
+    if signals.is_extended(b):
+        buy = f"wait for a dip to {lo}-{hi} (last close {close})"
+    else:
+        buy = f"buy around {close} (pay no more than {hi})"
+    return (f"{n}. <b>{esc(b['symbol'])}</b> - {buy} · target {_px(p.get('target_1'), up=False)} · "
+            f"stop-loss {_px(p.get('stop_loss'), up=False)}{tag}")
+
+
+def _new_tag(symbol: str, first_seen: dict | None, today: date) -> str:
+    if first_seen is None:
+        return ""
+    d = first_seen.get(symbol)
+    try:
+        return " 🆕" if not d or (today - date.fromisoformat(d)).days <= 0 else ""
+    except ValueError:
+        return ""
+
+
+def _pool_line(plan: dict) -> list[str]:
+    """One or two lines: what to do with the pool today."""
+    bal, st, nx = plan["balance"], plan["status"], plan.get("next")
+    if st == "no_ideas":
+        return ["No stock passes the filters today. Doing nothing is fine."]
+    if st == "buy":
+        buy = plan["buy"]
+        s = buy["idea"]["symbol"]
+        out = [f"✅ <b>BUY TODAY: {esc(s)} × {buy['qty']}</b> at limit {guide.price(buy['limit'])} (≈ {inr(buy['amount'])} of your {inr(bal)} pool, fees ≈ {buy['cost_pct']}%)."]
+        top = plan["ideas"][0] if plan["ideas"] else None
+        if top is not None and top["symbol"] != s:
+            out.append(f"({esc(top['symbol'])} ranks higher but 1 share would cost too much in fees at your pool size.)")
+        return out
+    if st == "wait_dip":
+        return [f"💰 Pool {inr(bal)} · no buy today: picks have run up. Wait for a dip."]
+    if st == "too_expensive":
+        return [f"💰 Pool {inr(bal)} · no buy today: picks are too big for your monthly limit."]
+    # saving
+    if not nx:
+        return [f"💰 Pool {inr(bal)} · no buy today, keep saving."]
+    d = nx["days"]
+    when = ("set a daily amount: reply <code>daily 500</code>" if d is None else
+            f"about {d} more market day{'' if d == 1 else 's'}" + (" (next month: limit reached)" if nx.get("capped") else "") if d else "almost there")
+    return [f"💰 Pool {inr(bal)} · no buy today. Next buy ≈ {inr(nx['amount'])} ({nx['qty']} × {esc(nx['idea']['symbol'])}), {when}.",
+            f"(Groww charges ≈ {inr(DP_CHARGE_PER_SELL)} per sale, so tiny buys lose to fees.)"]
+
+
+def _note(plan: dict | None = None) -> list[str]:
+    """The short how-to: stop-loss on Groww, reporting the buy."""
+    buy = (plan or {}).get("buy")
+    if buy:
+        s, q = esc(buy["idea"]["symbol"]), buy["qty"]
+        stop = _px(buy["idea"]["plan"]["stop_loss"], up=False)
+        return [f"NOTE: after the buy shows in Holdings: your stock → Sell → top-right icon → <b>GTT Order</b> → trigger {stop} = auto stop-loss "
+                "(needs TPIN/DDPI verification).",
+                f"Then reply <code>bought {s} {q} at {buy['limit']:g}</code> so I track it and tell you when the target is hit. Send <code>guide</code> for full steps."]
+    return ["NOTE: after buying: your stock → Sell → top-right icon → <b>GTT Order</b> → trigger = the stop-loss price (auto sell). "
+            "Reply <code>bought SYMBOL QTY at PRICE</code> and I track it and say when the target is hit. Send <code>guide</code> for full steps."]
+
+
 def format_plan(plan: dict, scan: dict, today: date | None = None, first_seen: dict | None = None) -> str:
-    """The daily plan for a small saver: the pool, 3 ideas to watch and, when the pool is big enough, ONE buy with the Groww steps.
+    """The short daily message: 3 picks (one line each), the pool in one line, a 2-line NOTE.
 
     plan: pool.plan_today() output.
     """
     today = today or now_ist().date()
-    bal, need, daily = plan["balance"], plan["min_buy"], plan["daily"]
-    lines = [_dated("Today's plan", today)] + _market_line(scan) + _price_note(scan, today)
-    month = f"{inr(plan['deposited_month'])} of {inr(plan['monthly_cap'])}" if plan["monthly_cap"] > 0 else f"{inr(plan['deposited_month'])}, no monthly limit"
-    lines.append(f"💰 Pool: <b>{inr(bal)}</b> (you add {inr(daily)} per market day; this month {month}).")
-    st, ideas = plan["status"], plan["ideas"]
-    lines.append("")
-    if st == "no_ideas":
-        lines += ["No stock passes the quality filters for you today (or you already own them). Doing nothing is a valid position.", ""]
-    elif st == "too_expensive":
-        nx = plan.get("next")
-        lines.append("⏳ <b>No purchase today.</b> Today's ideas are too expensive for your monthly limit"
-                     + (f" (the cheapest sensible buy is about {inr(nx['amount'])} against {inr(plan['monthly_cap'])} a month)." if nx else "."))
-        lines.append("They are listed below to watch only.")
+    lines = [f"<b>Today's stock picks - {today:%a} {today.day} {today:%b}</b>", _market_short(scan, today), ""]
+    for i, b in enumerate(plan["ideas"], 1):
+        lines.append(_pick_line(b, i, _new_tag(b["symbol"], first_seen, today)))
+    if plan["ideas"]:
         lines.append("")
-    elif st == "wait_dip":
-        lines += ["⏳ <b>No purchase today.</b> The best ideas have already run up: buying now risks overpaying. Wait for a dip. "
-                  "If you like one, you can place a <b>Limit</b> order at the lower price shown below and it only fills if the price falls there.", ""]
-    elif st == "saving":
-        nx = plan.get("next")
-        lines.append("⏳ <b>No purchase today. Keep saving.</b>")
-        if nx:
-            d = nx["days"]
-            if d is None:
-                when = ". You are not adding anything each day right now: reply <code>daily 500</code> to set an amount."
-            elif d:
-                when = f", so about <b>{d} more market day{'' if d == 1 else 's'}</b>"
-                when += (f" (this month's {inr(plan['monthly_cap'])} limit runs out first, so the rest comes next month)." if nx.get("capped") else ".")
-            else:
-                when = "."
-            lines.append(f"The next buy that keeps Groww's charges near {pool_cost_pct(nx['amount']):.1f}% is about <b>{inr(nx['amount'])}</b> "
-                         f"({nx['qty']} share{'' if nx['qty'] == 1 else 's'} of {esc(nx['idea']['symbol'])}). You have {inr(bal)}{when}"
-                         + f" Shares are bought whole, and charges of about {inr(DP_CHARGE_PER_SELL)} apply on every sell.")
-        lines += [f"Why wait: {guide.fee_note(need)} A {inr(500)} buy would lose about {pool_cost_pct(500):.0f}% to those fixed charges before the price moves.", ""]
-    elif st == "buy":
-        buy = plan["buy"]
-        b = buy["idea"]
-        sized = {"qty": buy["qty"], "amount": buy["amount"], "max_loss": buy["max_loss"], "est_cost": buy["cost"], "cost_pct": buy["cost_pct"]}
-        lines += [f"✅ <b>BUY TODAY: one stock, using {inr(buy['amount'])} of your {inr(bal)} pool.</b> Only the first idea below; the others are watch-list."]
-        top = plan["ideas"][0] if plan["ideas"] else None
-        if top is not None and top["symbol"] != b["symbol"]:
-            lines.append(f"(<b>{esc(top['symbol'])}</b> ranks higher, but at your pool size its fixed Groww charges would be too large a share "
-                         f"of the amount, so this one is the better buy today.)")
-        lines.append("")
-        lines += _idea_block(b, 1, sized, _idea_tag(b["symbol"], first_seen, today)) + [""]
-        lines += guide.buy_steps(b["symbol"], buy["qty"], buy["limit"], buy["amount"]) + [""]
-        lines += guide.stoploss_steps(b["symbol"], buy["qty"], b["plan"]["stop_loss"]) + [""]
-        ideas = [x for x in ideas if x["symbol"] != b["symbol"]]
-        if ideas:
-            lines.append("<b>Watch-list (not buying today):</b>")
-    if st != "buy" and ideas:
-        lines.append(f"<b>Today's {len(ideas)} idea{'' if len(ideas) == 1 else 's'} to watch:</b>")
-    for i, b in enumerate(ideas, 1 if st != "buy" else 2):
-        tag = _idea_tag(b["symbol"], first_seen, today)
-        lines.append(f"{i}. {guide.ticket(b)}{tag}")
-        w = _why(b)
-        if w:
-            lines.append(f"    Why: {w}")
-    if ideas:
-        lines.append("")
-    if st != "buy":
-        lines.append("Send <code>guide</code> to me for the step-by-step Groww buying and stop-loss guide.")
-    lines.append("")
-    lines.append(guide.UI_NOTE)
-    lines.append("Research aid, not advice. No tool can guarantee profit. Only invest money you can leave alone, and always set the stop-loss.")
+    lines += _pool_line(plan) + [""] + _note(plan) + ["Not advice. Always use the stop-loss."]
     return "\n".join(lines)
 
 
@@ -376,21 +398,20 @@ def pool_cost_pct(amount: float) -> float:
 
 
 def format_scan(scan: dict, k: int = 3, today: date | None = None) -> str:
-    """Generic (not personalised) daily ideas, sent by the cloud job: no portfolio, no budget."""
+    """Generic daily picks from the cloud job: no portfolio, no pool. Same short layout."""
     today = today or now_ist().date()
-    lines = [_dated(f"Market scan: top {k} ideas", today)] + _market_line(scan) + _price_note(scan, today) + [""]
     buys = signals.rank_for_today(scan.get("buys", []))[:k]
+    lines = [f"<b>Today's stock picks - {today:%a} {today.day} {today:%b}</b>", _market_short(scan, today), ""]
     if not buys:
-        lines.append("No strong buy setups today. Doing nothing is a valid position.")
+        lines.append("No strong picks today. Doing nothing is fine.")
     for i, b in enumerate(buys, 1):
-        lines += _idea_block(b, i) + [""]
-    lines.append("General ideas, not personalised to your holdings or budget. Research aid, not advice. Use the stop-loss.")
+        lines.append(_pick_line(b, i))
+    lines += ["", *_note(), "General picks, not personalised. Not advice. Always use the stop-loss."]
     return "\n".join(lines)
 
 
 def format_alerts(alerts: list[dict]) -> str:
-    out = ["<b>Portfolio alert</b>"]
+    out = ["<b>Sell alerts</b>"]
     for a in alerts:
         out.append(f"{'🔴' if a['level'] == 'high' else '🟠'} <b>{esc(a['name'])}</b>: {esc(a['text'])}")
-    out += ["", "Open the dashboard for details."]
     return "\n".join(out)

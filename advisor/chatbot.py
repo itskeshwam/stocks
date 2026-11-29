@@ -121,15 +121,15 @@ def _do_bought(m: re.Match, today: date) -> str:
                 "Please check the price you paid and send it again.")
     pos = tracker.add(sym, qty, price, today, scanner.load_scan())
     st = pool.adjust(-qty * price)
-    lines = [f"✅ Recorded: <b>{esc(sym)}</b> × {qty} at {guide.price(price)}"
-             + ("" if m.group(3) else f" (I used the latest price {guide.price(mkt)}: tell me the exact price if it differs)") + ".",
-             f"Stop-loss: <b>{guide.price(guide.tick(pos['stop'], up=False))}</b>"
-             + (f". Profit target: {guide.price(guide.tick(pos['target1'], up=False))}" if pos.get("target1") else "") + ".",
-             f"Pool is now {guide.inr(st['balance'])}.", ""]
-    lines += guide.stoploss_steps(sym, pos["qty"], pos["stop"]) + ["", guide.UI_NOTE]
+    stop = guide.price(guide.tick(pos["stop"], up=False))
+    tgt = f", target {guide.price(guide.tick(pos['target1'], up=False))}" if pos.get("target1") else ""
+    lines = [f"✅ Tracking <b>{esc(sym)}</b> × {pos['qty']} at {guide.price(pos['buy_price'])}. Stop-loss {stop}{tgt}. Pool {guide.inr(st['balance'])}."]
+    if not m.group(3):
+        lines.append(f"(No price given, so I used the latest {guide.price(mkt)}. Send the exact price if it differs.)")
     if pos["qty"] * pos["buy_price"] < 1000:
-        lines.insert(3, f"⚠️ A position this small ({guide.inr(pos['qty'] * pos['buy_price'])}) loses about {guide.inr(guide.DP_CHARGE_PER_SELL)} when sold, "
-                        "so a stop-loss saves little: it is fine to skip the GTT and just watch my daily messages.")
+        lines.append(f"⚠️ Small position: selling costs ≈ {guide.inr(guide.DP_CHARGE_PER_SELL)}, so a GTT stop-loss saves little. Fine to just watch my daily messages.")
+    else:
+        lines.append(f"Next, once it shows in Holdings: your stock → Sell → top-right icon → <b>GTT Order</b> → trigger {stop} (needs TPIN/DDPI). Send <code>guide</code> for full steps.")
     return "\n".join(lines)
 
 
@@ -148,9 +148,8 @@ def _do_sold(m: re.Match) -> str:
     txt = f"✅ Removed <b>{esc(sym)}</b> ({sold_q} shares)."
     if px:
         pnl = (px - gone["buy_price"]) * sold_q
-        txt += f" At {guide.price(px)} that is about {'+' if pnl >= 0 else '-'}{guide.inr(abs(pnl))} ({100 * (px / gone['buy_price'] - 1):+.1f}%) before charges."
-        txt += " To count the money toward your next buy, reply <code>pool N</code> with the new total."
-    return txt + " Remember to cancel any open GTT for it: Stocks → Orders → GTT Orders."
+        txt += f" At {guide.price(px)}: {'+' if pnl >= 0 else '-'}{guide.inr(abs(pnl))} ({100 * (px / gone['buy_price'] - 1):+.1f}%) before charges."
+    return txt + " Cancel its GTT (Stocks → Orders → GTT Orders). To add the money to your pool: <code>pool N</code>."
 
 
 def _do_positions() -> str:

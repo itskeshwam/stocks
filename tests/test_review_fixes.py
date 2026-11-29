@@ -21,7 +21,7 @@ def test_target_never_lowers_a_stop_and_tells_you_to_modify_the_gtt(monkeypatch)
     res, upd = tracker.review([pos(df, stop=high_stop, target1=last * 0.9, qty=10)])
     assert res[0]["status"] == "TARGET" and res[0]["new_stop"] >= high_stop and upd[0]["stop"] >= high_stop
     msg = tracker.format_review(res)[0]
-    assert "Modify" in msg and "quantity <b>5</b>" in msg
+    assert "Modify" in msg and "qty 5" in msg
 
 
 def test_small_position_is_not_advised_to_sell_half(monkeypatch):
@@ -31,7 +31,7 @@ def test_small_position_is_not_advised_to_sell_half(monkeypatch):
     for qty in (1, 2):                                                # half a Rs 650 share is worth far less than the sell charge
         res, _ = tracker.review([pos(df, stop=1.0, target1=last * 0.9, qty=qty)])
         msg = tracker.format_review(res)[0]
-        assert "Sell about half" not in msg and "sell it all" in msg and "Modify" in msg
+        assert "Sell half" not in msg and "Sell all" in msg and "Modify" in msg
 
 
 def test_bought_after_the_last_bar_does_not_write_nan(monkeypatch):
@@ -77,7 +77,7 @@ def test_waiting_estimate_accounts_for_the_monthly_limit():
     p = pool.plan_today(SCAN, {"balance": 1000.0, "deposited_month": 2800.0}, cfg, set())          # only 200 of room left this month
     assert p["status"] == "saving" and p["next"]["capped"] is True and p["next"]["days"] == 1        # 200 / 500 per day, then next month
     msg = notify.format_plan(p, {**SCAN, "regime": {}}, date(2026, 11, 30))
-    assert "comes next month" in msg
+    assert "next month" in msg
     nothing_added = pool.plan_today(SCAN, {"balance": 1000.0, "deposited_month": 0.0}, {**CFG, "daily_budget": 0}, set())
     assert nothing_added["next"]["days"] is None
     assert "daily 500" in notify.format_plan(nothing_added, {**SCAN, "regime": {}}, date(2026, 11, 30))
@@ -119,7 +119,7 @@ def test_pathological_whitespace_is_fast_and_long_messages_are_refused(bot):
 
 @pytest.mark.parametrize("msg", ["bought PVRINOX 1 at 1,679", "bought PVRINOX 1 @₹1679", "bought  PVRINOX   1   at   rs. 1679", "BOUGHT PVRINOX 1 AT INR 1679"])
 def test_command_normalising_still_understands_real_world_spellings(bot, msg):
-    assert "Recorded" in bot.handle(msg, date(2026, 11, 30))
+    assert "Tracking" in bot.handle(msg, date(2026, 11, 30))
     assert tracker.load()[0]["buy_price"] == 1679
 
 

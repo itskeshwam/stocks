@@ -193,37 +193,28 @@ def merge_review(current: list[dict], updated: list[dict], drop=frozenset()) -> 
 
 
 def format_review(results: list[dict]) -> list[str]:
+    """One short line per tracked stock: what it is doing and what to do."""
     out = []
     for r in results:
         p, s = r["pos"], html.escape(r["symbol"])
         if r["status"] == "NO_DATA":
-            out.append(f"❔ <b>{s}</b>: could not load prices today. Keep your stop-loss at {price(p.get('stop'))}.")
+            out.append(f"❔ <b>{s}</b>: no prices today. Keep stop-loss {price(p.get('stop'))}.")
             continue
-        head = f"<b>{s}</b>: bought {price(p['buy_price'])} × {p['qty']}, now {price(r['last'])} ({r['pnl_pct']:+.1f}%)."
+        head = f"<b>{s}</b> {price(r['last'])} ({r['pnl_pct']:+.1f}%)"
+        stop_now = price(r["new_stop"])
         if r["status"] == "SELL":
-            out.append(f"🔴 {head} It closed <b>below your stop-loss {price(r['stop'])}</b>. Sell it now (Sell → Delivery → market). "
-                       f"If your GTT already sold it, reply <code>sold {s}</code>.")
+            out.append(f"🔴 {head}: below your stop-loss {price(r['stop'])}. <b>SELL now.</b> If your GTT sold it, reply <code>sold {s}</code>.")
         elif r["status"] == "WEAK":
-            out.append(f"🟠 {head} The trend has turned weak. Consider selling and keeping the money for a stronger stock. "
-                       f"If you stay in, keep the stop-loss at {price(r['new_stop'])}.")
+            out.append(f"🟠 {head}: trend turned weak. Consider selling. Else keep stop-loss {stop_now}.")
         elif r["status"] == "TARGET":
             half = p["qty"] // 2
-            keep = p["qty"] - half
-            stop_now = price(r["new_stop"])
             if half >= 1 and half * r["last"] >= 1000:      # a small partial sale is eaten by the fixed ~Rs 24 sell charge
-                out.append(f"🎯 {head} It reached the profit target {price(p.get('target1'))}. Sell about half (<b>{half} shares</b>) to lock in profit. "
-                           f"Then change your GTT: Stocks → Orders → GTT Orders → open it → Modify: quantity <b>{keep}</b>, trigger <b>{stop_now}</b> "
-                           "(at least your buy price). The rest can keep running; if you plan to hold long term, keep only the stop-loss.")
+                out.append(f"🎯 {head}: target {price(p.get('target1'))} reached. Sell half ({half} of {p['qty']}), then GTT → Modify: "
+                           f"qty {p['qty'] - half}, trigger {stop_now}.")
             else:
-                out.append(f"🎯 {head} It reached the profit target {price(p.get('target1'))}. Your position is small, so selling part of it costs "
-                           f"too much in fixed charges: either sell it all to lock in the profit, or keep holding and Modify your GTT trigger to "
-                           f"<b>{stop_now}</b> (Stocks → Orders → GTT Orders).")
+                out.append(f"🎯 {head}: target {price(p.get('target1'))} reached. Sell all, or hold and GTT → Modify trigger to {stop_now}.")
         else:
-            line = f"✅ {head} Keep holding."
-            if r["raised"]:
-                line += (f" <b>Raise your stop-loss to {price(r['new_stop'])}</b> (was {price(r['stop'])}): "
-                         "Stocks → Orders → GTT Orders → open it → Modify.")
-            else:
-                line += f" Stop-loss stays {price(r['stop'])}."
+            line = f"✅ {head}: hold."
+            line += (f" Raise stop-loss to <b>{stop_now}</b> (GTT → Modify)." if r["raised"] else f" Stop-loss {price(r['stop'])}.")
             out.append(line)
     return out

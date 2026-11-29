@@ -552,7 +552,7 @@ def cmd_alerts(a):
             bad = act.startswith(("SELL", "EXIT")) or (act.startswith("TRIM") and v.get("urgency") != "low")
             new_state[key] = act if bad else ""
             if bad and state.get(key) != act:
-                alerts.append({"name": it["name"], "level": v.get("urgency", "medium"), "text": f"{act}. {_short((v.get('why') or [''])[0], 170)}"})
+                alerts.append({"name": it["name"], "level": v.get("urgency", "medium"), "text": f"{act}. {_short((v.get('why') or [''])[0], 90)}"})
     parts = []
     if alerts:
         parts.append(notify.format_alerts(alerts))

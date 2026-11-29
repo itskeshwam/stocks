@@ -70,7 +70,7 @@ def test_plan_tells_what_it_is_waiting_for_when_one_share_costs_too_much_in_fees
     p = pool.plan_today(scan, {"balance": 3000.0}, CFG, set())
     assert p["status"] == "saving" and p["next"]["amount"] > 3000 and p["next"]["qty"] >= 2 and p["days_to_go"] >= 1
     msg = notify.format_plan(p, {**scan, "regime": {}}, date(2026, 11, 30))
-    assert "Keep saving" in msg and "more market day" in msg and "cannot buy a whole share" not in msg
+    assert "no buy today" in msg and "more market day" in msg and "Next buy" in msg
 
 
 def test_plan_buys_one_stock_with_a_limit_price_and_sensible_fees():
@@ -85,7 +85,7 @@ def test_top_idea_is_skipped_when_one_share_would_cost_too_much_in_fees():
     p = pool.plan_today(SCAN, {"balance": 3000.0}, CFG, set())
     assert p["status"] == "buy" and p["buy"]["idea"]["symbol"] == "BBB" and p["buy"]["cost_pct"] <= 1.5
     scan = {**SCAN, "regime": {}}
-    assert "AAA</b> ranks higher" in notify.format_plan(p, scan, date(2026, 11, 30))
+    assert "AAA ranks higher" in notify.format_plan(p, scan, date(2026, 11, 30))
 
 
 def test_plan_skips_held_and_reports_too_expensive_or_empty():
@@ -122,14 +122,25 @@ def test_generic_guide_has_no_made_up_numbers():
     assert "the quantity in my message" in g and "₹100" not in g and guide.UI_NOTE in g
 
 
-def test_message_shows_buy_steps_only_on_a_buy_day():
-    scan = {**SCAN, "regime": {"label": "Mixed"}}
+def test_daily_message_is_short_with_one_line_per_pick_and_a_two_line_note():
+    scan = {**SCAN, "regime": {"label": "Mixed", "nifty": 25607}}
     buy_day = notify.format_plan(pool.plan_today(scan, {"balance": 5000.0, "deposited_month": 5000}, CFG, set()), scan, date(2026, 11, 30))
-    assert "BUY TODAY" in buy_day and "How to buy AAA on Groww" in buy_day and "GTT Order" in buy_day
-    assert buy_day.count("Limit") >= 3                                                # steps + tickets for the other two ideas
     wait_day = notify.format_plan(pool.plan_today(scan, {"balance": 1000.0, "deposited_month": 1000}, CFG, set()), scan, date(2026, 11, 30))
-    assert "No purchase today" in wait_day and "How to buy" not in wait_day and "guide" in wait_day
-    assert "4 more market days" in wait_day and "<b>₹2,856</b>" in wait_day
+    for msg in (buy_day, wait_day):
+        assert len(msg) < 1300 and len(msg.splitlines()) <= 14, msg                   # the whole message fits one screen
+        picks = [ln for ln in msg.splitlines() if ln[:2] in ("1.", "2.", "3.")]
+        assert len(picks) == 3 and all("· target" in ln and "· stop-loss" in ln for ln in picks)
+        assert "NOTE:" in msg and "GTT Order" in msg and "guide" in msg and "How to buy" not in msg   # full steps only on request
+    assert "BUY TODAY: AAA × 2" in buy_day and "limit ₹1,7" in buy_day and "bought AAA 2 at" in buy_day
+    assert "no buy today" in wait_day and "4 more market days" in wait_day and "≈ ₹2,856" in wait_day
+
+
+def test_pick_line_reads_like_a_plain_sentence():
+    b = buy("XYZ", 127, 80)
+    ln = notify._pick_line(b, 1)
+    assert ln.startswith("1. <b>XYZ</b> - buy around ₹127 (pay no more than ₹") and "· target ₹" in ln and "· stop-loss ₹" in ln
+    ext = notify._pick_line(buy("RUN", 500, 90, extended=True), 2)
+    assert "wait for a dip to" in ext and "last close ₹500" in ext
 
 
 # ------------------------------------------------------------------ Telegram replies
@@ -143,13 +154,13 @@ def bot(monkeypatch, home):
 
 def test_bought_is_tracked_and_comes_out_of_the_pool(bot):
     r = bot.handle("bought PVRINOX 1 at 1679", date(2026, 11, 30))
-    assert "Recorded" in r and "1,554" in r and "GTT Order" in r
+    assert "Tracking" in r and "1,554" in r and "GTT Order" in r
     assert tracker.load()[0]["qty"] == 1 and pool.load()["balance"] == pytest.approx(3000 - 1679)
 
 
 @pytest.mark.parametrize("msg", ["bought pvrinox 1 at 1679", "Bought PVRINOX 1 @ 1679", "/bought PVRINOX 1 1679", "buy PVRINOX 1 at ₹1679", "bought PVRINOX.NS 1 at rs 1679"])
 def test_bought_accepts_natural_spellings(bot, msg):
-    assert "Recorded" in bot.handle(msg, date(2026, 11, 30))
+    assert "Tracking" in bot.handle(msg, date(2026, 11, 30))
 
 
 def test_bought_rejects_typos_and_unknown_symbols(bot):
@@ -161,7 +172,7 @@ def test_bought_rejects_typos_and_unknown_symbols(bot):
 
 def test_bought_without_price_uses_latest_close_and_says_so(bot):
     r = bot.handle("bought PVRINOX 1", date(2026, 11, 30))
-    assert "latest price" in r and tracker.load()[0]["buy_price"] == 1700.0
+    assert "used the latest" in r and tracker.load()[0]["buy_price"] == 1700.0
 
 
 def test_sold_removes_and_reports_profit(bot):
@@ -228,7 +239,7 @@ def test_trailing_stop_only_moves_up_and_is_reported(monkeypatch):
     first = upd[0]["stop"]
     res2, upd2 = tracker.review(upd)                                                       # same data again: no change, never lower
     assert upd2[0]["stop"] >= first and not res2[0]["raised"]
-    assert "Raise your stop-loss" in "\n".join(tracker.format_review(res))
+    assert "Raise stop-loss" in "\n".join(tracker.format_review(res))
 
 
 def test_stop_hit_means_sell_and_target_is_announced_once(monkeypatch):
@@ -236,10 +247,10 @@ def test_stop_hit_means_sell_and_target_is_announced_once(monkeypatch):
     frames(monkeypatch, df)
     last = float(df["Close"].iloc[-1])
     res, _ = tracker.review([pos(df, stop=last * 1.1)])
-    assert res[0]["status"] == "SELL" and "Sell it now" in tracker.format_review(res)[0]
+    assert res[0]["status"] == "SELL" and "SELL now" in tracker.format_review(res)[0]
     res, upd = tracker.review([pos(df, stop=1.0, target1=last * 0.9, qty=10)])
     msg = tracker.format_review(res)[0]
-    assert res[0]["status"] == "TARGET" and "Sell about half" in msg and "GTT Orders" in msg and "quantity <b>5</b>" in msg
+    assert res[0]["status"] == "TARGET" and "Sell half" in msg and "GTT → Modify" in msg and "qty 5" in msg
     res2, _ = tracker.review(upd)
     assert res2[0]["status"] != "TARGET"                                                   # not repeated every day
 
@@ -247,7 +258,7 @@ def test_stop_hit_means_sell_and_target_is_announced_once(monkeypatch):
 def test_no_price_data_is_reported_not_fatal(monkeypatch):
     monkeypatch.setattr(tracker, "_frames", lambda syms: ({s: s + ".NS" for s in syms}, {}, None))
     res, upd = tracker.review([{"symbol": "AAA", "qty": 1, "buy_price": 10.0, "bought": "2026-11-01", "stop": 9.0}])
-    assert res[0]["status"] == "NO_DATA" and upd and "could not load" in tracker.format_review(res)[0]
+    assert res[0]["status"] == "NO_DATA" and upd and "no prices" in tracker.format_review(res)[0]
 
 
 def test_corrupt_tracker_file_is_ignored(home):
@@ -259,10 +270,10 @@ def test_corrupt_tracker_file_is_ignored(home):
 def test_weekend_reminder_names_every_file_and_the_two_ways_to_send(home):
     pf = {"updated": "2026-11-24T10:00:00+00:00", "sources": {"stock_holdings": "2026-11-24", "mf_holdings": "2026-11-24"}, "stocks": [1]}
     msg = guide.weekend_reminder(pf, date(2026, 11, 28))                                # a Saturday
-    for must in ("Holdings Statement", "Order History", "P&amp;L Report", "REQUIRED every week", "profile icon",
-                 "Stocks_Holdings_Statement", "Mutual_Funds_Order_History", "reply here with <code>import</code>", "Portfolio</b> tab",
-                 "4 days ago", "never"):
+    for must in ("Holdings Statement", "Order History", "P&amp;L Report", "needed every week", "only if you bought or sold",
+                 "once a month", "profile icon", "reply <code>import</code>", "Portfolio tab", "4 days ago", "never"):
         assert must in msg, must
+    assert len(msg) < 900 and len(msg.splitlines()) <= 10                                 # short
     assert guide.weekend_reminder(pf, date(2026, 11, 29), second=True).startswith("<b>📅 Reminder:")
 
 

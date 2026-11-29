@@ -183,7 +183,7 @@ def test_unsized_message_without_budget_still_gives_three_and_ranks_buyable_firs
 
 def test_cloud_scan_message_is_generic_top3():
     msg = notify.format_scan(SCAN, today=date(2026, 11, 30))
-    assert "top 3 ideas" in msg and msg.count("Stop-loss: sell if it falls to") == 3 and "not personalised" in msg
+    assert "Today's stock picks" in msg and msg.count("· stop-loss") == 3 and "not personalised" in msg
 
 
 def test_budget_label_names_only_real_sources():

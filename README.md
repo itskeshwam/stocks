@@ -62,7 +62,7 @@ Re-run the study any time: `.venv\Scripts\python -m advisor backtest`.
 ## 7. Commands
 ```
 python -m advisor setup | serve [--port N] [--no-browser] | scan [--notify] | alerts [--no-ideas] [--force] [--dry-run] | remind [--force] [--dry-run] | listen | start | launcher | import-latest | schedule [--time HH:MM | --remove] | budget [amount] | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
-python -m pytest        # 162 tests (needs: pip install -r requirements-dev.txt)
+python -m pytest        # 163 tests (needs: pip install -r requirements-dev.txt)
 ```
 Troubleshooting: scheduled-alert errors are written to `%LOCALAPPDATA%\StockAdvisor\alerts.log`; a failed package install is saved to `setup.log`.
 ```text
