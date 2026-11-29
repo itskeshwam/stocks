@@ -341,7 +341,8 @@ def cmd_setup(a):
             print("\n--- Step 4: desktop shortcut (optional) ---")
             if _yes_no("  Add a 'Stock Advisor' shortcut to your Desktop?", default=True):
                 ok, msg = _create_shortcut()
-                print("  Shortcut added." if ok else f"  Could not create it: {msg}")
+                print("  Dashboard shortcut added." if ok else f"  Could not create it: {msg}")
+                cmd_launcher(argparse.Namespace(folder=None))   # 'Stock Advisor - Start.vbs': one double-click starts everything hidden
     except (KeyboardInterrupt, EOFError):
         print("\nSetup interrupted. Run setup.bat again to continue; finished steps are skipped.")
         return 1
@@ -516,6 +517,14 @@ def cmd_alerts(a):
         return 0
     today = market.now_ist().date()
     cfg = get_settings()
+    sent_p = data_dir() / "morning_sent.sav"
+    if not a.force and not a.dry_run:
+        try:
+            if vault.read_json(sent_p, None) == today.isoformat():
+                print("Today's message was already sent, so nothing more is sent (use --force to send again).")
+                return 0
+        except (OSError, ValueError):
+            pass
     if not a.dry_run and not chatbot.listener_alive():
         try:
             chatbot.poll_once()          # answer replies queued since yesterday (a running `listen` does this instantly)
@@ -581,6 +590,8 @@ def cmd_alerts(a):
         return 0
     sent = notify.send(msg)
     print("Telegram:", "sent" if sent else f"NOT sent ({notify.last_error})")
+    if sent:
+        vault.write_json(sent_p, today.isoformat())   # so a second click or a catch-up run today does not send it again
     if sent or not notify.configured():
         vault.write_json(state_p, new_state)  # only remember what was actually delivered
         # re-read: a `bought`/`sold` reply may have arrived while this ran. Merge only what the review changed.
@@ -632,8 +643,97 @@ def cmd_listen(a):
     if not notify.configured():
         print("Telegram is not set up yet. Run setup.bat first.")
         return 1
+    if chatbot.listener_alive():
+        print("The Telegram listener is already running: nothing to do.")   # two listeners would fight over the same messages
+        return 0
     print("Listening for your Telegram messages (Ctrl+C to stop). Try sending the bot: help")
     chatbot.listen()
+    return 0
+
+
+def _spawn_listener() -> bool:
+    """Start `listen` as a detached, hidden background process that survives this command ending."""
+    if os.name != "nt":
+        return False
+    pyw = Path(sys.executable).with_name("pythonw.exe")
+    exe = pyw if pyw.exists() else Path(sys.executable)
+    try:
+        flags = 0x00000008 | 0x00000200 | 0x08000000     # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        subprocess.Popen([str(exe), "-m", "advisor", "listen"], cwd=str(ROOT), creationflags=flags, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except OSError:
+        return False
+
+
+START_LOCK_SECONDS = 15 * 60
+
+
+def cmd_start(a):
+    """One click: make sure the Telegram listener runs, then send today's morning message unless it was already sent.
+
+    Safe to click as often as you like: a second click while the first is still working, or after today's message,
+    does nothing.
+    """
+    from . import chatbot
+    from .config import data_dir
+    lock = data_dir() / "start.lock"
+    try:
+        if time.time() - lock.stat().st_mtime < START_LOCK_SECONDS:
+            print("Already starting (another click is still working). Nothing to do.")
+            return 0
+    except OSError:
+        pass
+    try:
+        lock.write_text(str(time.time()))
+    except OSError:
+        pass
+    try:
+        if not chatbot.listener_alive():
+            if _spawn_listener():
+                print("Started the Telegram listener.")
+                time.sleep(4)                       # let it write its first heartbeat before the morning job looks for it
+        else:
+            print("The Telegram listener is already running.")
+        return cmd_alerts(argparse.Namespace(force=False, dry_run=False, no_ideas=False))
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
+LAUNCHER_NAME = "Stock Advisor - Start.vbs"
+
+
+def launcher_vbs(pythonw: Path, root: Path) -> str:
+    """The text of the Desktop launcher: same idea as a KeepAwake.vbs. Double-click, a small notice, everything runs hidden."""
+    return (
+        "' Stock Advisor: double-click to start everything in the background (no windows).\r\n"
+        "' It starts the Telegram listener and sends today's message if it has not been sent yet.\r\n"
+        'Set sh = CreateObject("WScript.Shell")\r\n'
+        f'sh.CurrentDirectory = "{root}"\r\n'
+        f'sh.Run """{pythonw}"" -m advisor start", 0, False\r\n'
+        'sh.Popup "Stock Advisor is running in the background." & vbCrLf & "Today\'s message arrives in Telegram in a few minutes.", 6, "Stock Advisor", 64\r\n'
+    )
+
+
+def desktop_dir() -> Path:
+    ok, out = _powershell("[Environment]::GetFolderPath('Desktop')")
+    return Path(out.strip()) if ok and out.strip() else Path.home() / "Desktop"
+
+
+def cmd_launcher(a):
+    """Create 'Stock Advisor - Start.vbs' on your Desktop (OneDrive-redirected Desktops are handled)."""
+    pyw = Path(sys.executable).with_name("pythonw.exe")
+    exe = pyw if pyw.exists() else Path(sys.executable)
+    target = (Path(a.folder) if a.folder else desktop_dir()) / LAUNCHER_NAME
+    try:
+        target.write_text(launcher_vbs(exe, ROOT), encoding="ascii", errors="replace", newline="")
+    except OSError as e:
+        print(f"Could not write {target}: {e}")
+        return 1
+    print(f"Created: {target}\nDouble-click it any time to start Stock Advisor in the background.")
     return 0
 
 
@@ -731,6 +831,10 @@ def main(argv=None):
     s.add_argument("--dry-run", action="store_true", help="show the message but do not send")
     s.set_defaults(fn=cmd_remind)
     sub.add_parser("listen", help="answer your Telegram messages instantly (bought/sold/pool/import/guide)").set_defaults(fn=cmd_listen)
+    sub.add_parser("start", help="one click: start the listener and send today's message if not sent yet").set_defaults(fn=cmd_start)
+    s = sub.add_parser("launcher", help="create the 'Stock Advisor - Start.vbs' double-click file on your Desktop")
+    s.add_argument("--folder", help="put it here instead of the Desktop")
+    s.set_defaults(fn=cmd_launcher)
     sub.add_parser("import-latest", help="import the newest Groww reports found in your Downloads folder").set_defaults(fn=cmd_import_latest)
     s = sub.add_parser("schedule", help="set when the morning message is sent (Windows)")
     s.add_argument("--time", default=MORNING_IST, help="India time, 24h HH:MM (default 09:20)")
