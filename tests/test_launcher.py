@@ -113,3 +113,22 @@ def test_failed_send_does_not_mark_the_day_as_done(home, monkeypatch):
     assert cli.main(["alerts"]) == 1                                                       # Telegram unreachable: reports failure
     assert cli.main(["alerts"]) == 0 and len(sent) == 2                                    # the retry is NOT blocked by the guard
     assert vault.read_json(data_dir() / "morning_sent.sav", None) == "2026-12-01"
+
+
+# ------------------------------------------------------------------ the hidden (pythonw) run must be able to print the rupee sign
+def test_hidden_run_can_print_the_rupee_sign_without_crashing(monkeypatch, home):
+    """Regression: under pythonw stdout is None; the replacement sink used cp1252 and crashed on the rupee sign before sending."""
+    import sys
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    cli._prepare_streams("alerts")
+    print("Pool ₹1,500 · target ₹1,930")                  # would have raised UnicodeEncodeError
+    cli._say("₹ ✅ 🆕")                                      # and the guarded printer never raises either
+    sys.stdout.flush()
+
+
+def test_say_never_raises_even_when_the_console_cannot_encode(monkeypatch):
+    import io
+    import sys
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict"))
+    cli._say("₹1,500")                                       # cp1252 cannot encode this: swallowed, not fatal

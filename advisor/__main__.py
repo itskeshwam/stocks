@@ -441,6 +441,14 @@ def _fresh_scan(settings: dict, max_age_h: float = 20):
     return scan
 
 
+def _say(text: str) -> None:
+    """Show a message on the console if there is one. Never let a printing problem stop the Telegram message."""
+    try:
+        print(text)
+    except (UnicodeEncodeError, OSError, ValueError):
+        pass
+
+
 def _short(text: str, n: int) -> str:
     """Trim to n characters at a sentence or word boundary (never mid-word)."""
     text = (text or "").strip()
@@ -584,7 +592,7 @@ def cmd_alerts(a):
         print("Nothing to send today.")
         return 0
     msg = "\n\n".join(parts)
-    print(msg)
+    _say(msg)
     if a.dry_run:
         print("\n(dry run: nothing was sent and nothing was remembered)")
         return 0
@@ -627,7 +635,7 @@ def cmd_remind(a):
             return 0
     second = isinstance(last, str) and last != today.isoformat() and (today - date.fromisoformat(last)).days <= 2
     msg = guide.weekend_reminder(pf if has_pf else None, today, second=second)
-    print(msg)
+    _say(msg)
     if a.dry_run:
         print("\n(dry run: nothing was sent)")
         return 0
@@ -802,7 +810,9 @@ def _prepare_streams(cmd: str) -> None:
             err = open(log, mode, encoding="utf-8", buffering=1)
             err.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} {cmd} ===\n")
             sys.stderr = sys.stderr or err
-            sys.stdout = sys.stdout or open(os.devnull, "w")  # never write holdings to a plain-text log
+            # never write holdings to a plain-text log. UTF-8: the default text encoding here is cp1252, which cannot
+            # print the rupee sign and used to crash the morning job BEFORE it reached Telegram.
+            sys.stdout = sys.stdout or open(os.devnull, "w", encoding="utf-8", errors="replace")
         except OSError:
             pass
 
