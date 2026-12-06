@@ -9,13 +9,29 @@ SEND_WORDS = {
 }
 
 
+COMMAND_VERBS = {"bought", "buy", "sold", "sell", "pool", "daily", "monthly", "import", "guide", "positions", "position", "holdings",
+                 "help", "commands", "steps", "howto", "start"}
+TRIGGER_WORDS = {"hi", "hii", "hello", "hey", "send", "today", "todays", "update", "report", "brief", "briefing", "plan", "ideas", "picks",
+                 "morning", "now", "refresh", "status", "recommendation", "recommendations", "suggestion", "suggestions"}
+
+
 def _norm(text: str) -> str:
-    t = re.sub(r"[’'`]", "", (text or "").lower())      # today's -> todays
-    t = re.sub(r"[^a-z ]+", " ", t)
+    t = re.sub(r"[\u2019'`]", "", (text or "").lower())      # today's -> todays
+    t = re.sub(r"[^a-z0-9 ]+", " ", t)
     return re.sub(r"\s+", " ", t).strip()
 
 
 def is_send_intent(text: str) -> bool:
-    """True for 'hi', 'send today', "send today's", '/today', 'update'... (short messages only, never a 'bought ...' command)."""
+    """True for 'hi', 'send today', "send today's", '/today', 'hi bot', 'send me todays report', 'what are todays picks'...
+
+    Short, number-free messages that contain a trigger word and do not start with a command word (bought, sold, pool, import...).
+    """
     t = _norm(text)
-    return 0 < len(t) <= 30 and t in SEND_WORDS
+    if not t or len(t) > 40:
+        return False
+    if t in SEND_WORDS:
+        return True
+    words = t.split()
+    if len(words) > 6 or any(w.isdigit() for w in words) or words[0] in COMMAND_VERBS:
+        return False
+    return any(w in TRIGGER_WORDS for w in words)

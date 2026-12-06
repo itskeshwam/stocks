@@ -87,7 +87,8 @@ def handle(text: str, today: date | None = None) -> str:
     m = SOLD.match(t)
     if m:
         return _do_sold(m)
-    return "I did not understand that. Try <code>bought PVRINOX 2 at 1679</code>, <code>pool</code> or <code>help</code>."
+    return ("I did not understand that. Send <code>hi</code> for today's update, <code>import</code> to load new Groww reports, "
+            "<code>bought PVRINOX 2 at 1679</code> after a purchase, or <code>help</code> for everything.")
 
 
 STALE_SEND_SECONDS = 30 * 60   # an old "hi" (e.g. already answered by the cloud job while the PC was off) is not re-answered
@@ -200,7 +201,35 @@ def _do_import() -> str:
                      "Download new reports in Groww and send <code>import</code> again.")
     pf = res["portfolio"]
     lines.append(f"Your portfolio now has {len(pf.get('stocks', []))} stocks and {len(pf.get('mfs', []))} funds. Tomorrow's message will use it.")
+    lines += _cloud_copy_hint(ok)
     return "\n".join(lines)
+
+
+def _repo_url() -> str | None:
+    """https://github.com/OWNER/REPO of this install (from git), or None."""
+    try:
+        import subprocess
+        out = subprocess.run(["git", "config", "--get", "remote.origin.url"], cwd=str(Path(__file__).resolve().parent.parent),
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+        m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", out)
+        return f"https://github.com/{m.group(1)}" if m else None
+    except Exception:
+        return None
+
+
+def _cloud_copy_hint(imported: list, windows: bool | None = None) -> list[str]:
+    """After an import, put the cloud copy of the portfolio on the Windows clipboard so updating the GitHub secret is one paste."""
+    import os
+    if not imported or not (os.name == "nt" if windows is None else windows):
+        return []
+    try:
+        from . import briefing
+        briefing.export_for_github()                 # copies to the clipboard (Windows)
+    except Exception:
+        return []
+    repo = _repo_url() or "https://github.com/YOUR-NAME/YOUR-REPO"
+    return ["", "☁️ <b>One last step for the cloud message</b> (only if you use it): the new portfolio is copied on your PC clipboard. "
+            f"Open {repo}/settings/secrets/actions, click <b>PORTFOLIO_DATA</b> → Update secret → paste → Update."]
 
 
 # ---------------------------------------------------------------- receiving messages
@@ -287,6 +316,14 @@ def poll_once(timeout: int = 0) -> int:
     return len(ups)
 
 
+def code_stamp() -> float:
+    """Newest modification time of the program files. Changes when you copy a newer version over this folder."""
+    try:
+        return max(p.stat().st_mtime for p in Path(__file__).resolve().parent.glob("*.py"))
+    except (OSError, ValueError):
+        return 0.0
+
+
 def listen(max_loops: int | None = None) -> None:
     """Long-poll Telegram forever, answering instantly.
 
@@ -294,12 +331,26 @@ def listen(max_loops: int | None = None) -> None:
     Failures back off 10 s, 20 s, 40 s... up to 60 s instead of hammering Telegram.
     """
     n, fails = 0, 0
+    started_with = code_stamp()
     try:
         _beat_path().write_text(str(time.time()))
     except OSError:
         pass
     while max_loops is None or n < max_loops:
         n += 1
+        if code_stamp() > started_with + 1:        # new program files were copied in: restart with them so the bot is never out of date
+            try:
+                from . import __main__ as cli
+                try:
+                    _beat_path().unlink()              # first: the new process refuses to start while a heartbeat looks alive
+                except OSError:
+                    pass
+                if cli._spawn_listener():
+                    return
+                _beat_path().write_text(str(time.time()))   # could not start a new one: stay alive
+            except Exception:
+                pass
+            started_with = code_stamp()            # could not restart (not Windows?): keep running, do not retry every loop
         try:
             r = poll_once(timeout=50)
         except ValueError:

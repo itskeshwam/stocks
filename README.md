@@ -4,6 +4,17 @@ Research tool for Indian stocks and mutual funds. It scans the Nifty 500, scores
 
 > **Not investment advice. No tool can guarantee profit.** See "How good is it?" below.
 
+## Your routine (read this first)
+**One time**
+1. Put the newest code on your PC: double-click **`update.bat`** (or download https://github.com/itskeshwam/stocks/archive/refs/heads/main.zip, unzip, copy over your folder). It restarts the Telegram bot for you. From then on the bot restarts itself whenever you update.
+2. Add the cloud secrets at https://github.com/itskeshwam/stocks/settings/secrets/actions → *New repository secret*: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (and `PORTFOLIO_DATA`, see below). Then open https://github.com/itskeshwam/stocks/actions → **Morning briefing** → *Run workflow* once to test.
+
+**Every day: nothing.** A message arrives at **8:30 AM IST** (Mon-Fri). Any time you want a fresh one, send your bot **`hi`** (or `today`, `send today's`, `update`): about a minute if your PC is on, roughly 15-25 minutes if it is off. It tells you what to do with your holdings and which ideas are still worth buying at the *live* price.
+
+**Every Saturday (2 minutes):** in Groww download the 5 reports (Profile → Reports), turn your PC on and send the bot **`import`**. It loads them from your Downloads folder and copies the cloud version to your clipboard; paste it into the secret `PORTFOLIO_DATA` when the bot's message tells you to (link included). You never have to open a website: the "dashboard" is optional.
+
+*(Optional dashboard: with the PC on, double-click `run.bat`; it opens http://localhost:8765, a private page that only works on that PC.)*
+
 ## 1. Install (Windows, once)
 1. Download/clone this repo to your PC, double-click **`setup.bat`** (needs Python 3.11+; get it from python.org and tick "Add python.exe to PATH").
 2. It installs everything, then asks a few yes/no questions: dashboard password (10+ characters), Telegram alerts, a daily portfolio check, and a Desktop shortcut. Every step is optional and **setup is safe to re-run**: finished steps are skipped, and a broken environment is rebuilt automatically.

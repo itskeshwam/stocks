@@ -154,3 +154,58 @@ def test_pc_listener_ignores_strangers(monkeypatch):
     monkeypatch.setattr(notify, "send", lambda m, *a, **k: sent.append(m) or True)
     chatbot.process_updates([{"update_id": 1, "message": {"chat": {"id": 999}, "text": "hi", "date": time.time()}}], "42")
     assert not sent
+
+
+# ---------------------------------------------------------------- natural phrases, restart, import hint
+@pytest.mark.parametrize("text", ["hi bot", "Hello!", "hey there", "send me todays report", "send me today's recommendations", "what are todays picks",
+                                  "any ideas", "please send update", "good morning", "morning update", "Hi 👋", "give me the brief"])
+def test_natural_phrases_trigger_an_update(text):
+    assert intents.is_send_intent(text), text
+
+
+@pytest.mark.parametrize("text", ["bought pvrinox", "bought pvrinox 1 at 1679", "buy PVRINOX 2", "sold pvrinox today", "pool 3000", "daily 500",
+                                  "import", "help me", "guide", "positions", "hi i bought 2 shares of tcs today", "ok", "thanks", "7"])
+def test_commands_and_chatter_do_not_trigger_an_update(text):
+    assert not intents.is_send_intent(text), text
+
+
+def test_unknown_message_reply_mentions_hi():
+    r = chatbot.handle("what is love")
+    assert "did not understand" in r and "<code>hi</code>" in r and "<code>import</code>" in r
+
+
+def test_import_hint_only_on_windows_and_only_after_import(monkeypatch):
+    from advisor import briefing
+    calls = []
+    monkeypatch.setattr(briefing, "export_for_github", lambda: calls.append(1) or "ok")
+    monkeypatch.setattr(chatbot, "_repo_url", lambda: "https://github.com/me/stocks")
+    assert chatbot._cloud_copy_hint([], windows=True) == [] and not calls
+    assert chatbot._cloud_copy_hint(["Stocks holdings"], windows=False) == [] and not calls
+    out = "\n".join(chatbot._cloud_copy_hint(["Stocks holdings"], windows=True))
+    assert calls and "https://github.com/me/stocks/settings/secrets/actions" in out and "PORTFOLIO_DATA" in out
+    monkeypatch.setattr(briefing, "export_for_github", lambda: (_ for _ in ()).throw(RuntimeError("no clipboard")))
+    assert chatbot._cloud_copy_hint(["x"], windows=True) == []        # a clipboard problem never breaks the import reply
+
+
+def test_listener_restarts_itself_when_new_code_is_copied_in(monkeypatch, home):
+    from advisor import __main__ as cli
+    stamps = iter([100.0, 100.0, 200.0, 200.0, 200.0])
+    monkeypatch.setattr(chatbot, "code_stamp", lambda: next(stamps))
+    spawned, polled = [], []
+    monkeypatch.setattr(cli, "_spawn_listener", lambda: spawned.append(1) or True)
+    monkeypatch.setattr(chatbot, "poll_once", lambda timeout=0: polled.append(1) or 0)
+    chatbot.listen(max_loops=10)
+    assert spawned == [1], "exactly one replacement is started"
+    assert len(polled) == 1, "the old process stops polling right after handing over"
+    assert not chatbot._beat_path().exists(), "heartbeat removed so the new listener does not think the old one is alive"
+
+
+def test_listener_keeps_running_if_it_cannot_restart(monkeypatch, home):
+    from advisor import __main__ as cli
+    stamps = iter([100.0, 200.0, 200.0, 200.0, 200.0, 200.0, 200.0])
+    monkeypatch.setattr(chatbot, "code_stamp", lambda: next(stamps))
+    monkeypatch.setattr(cli, "_spawn_listener", lambda: False)
+    polled = []
+    monkeypatch.setattr(chatbot, "poll_once", lambda timeout=0: polled.append(1) or 0)
+    chatbot.listen(max_loops=3)
+    assert len(polled) == 3 and chatbot.listener_alive()
