@@ -98,7 +98,11 @@ def stock_verdict(a: dict, value: float, pnl_pct: float, pnl_abs: float, days_to
         action, urgency = "REDUCE / WATCH", "medium"
         why.append(f"Trend is weak (score {s:.0f}). Do not add more. Set a firm exit if it breaks the stop level.")
     elif s >= 25:
-        if weight_pct < settings["max_position_pct"]:
+        if pnl_pct < 0:
+            action = "HOLD (in loss, trend intact)"
+            why.append(f"The chart is still in an uptrend (score {s:.0f}), so there is no chart-based reason to sell at a loss. "
+                       "Do not add more while it is below your buy price (that is averaging down).")
+        elif weight_pct < settings["max_position_pct"]:
             action = "HOLD / ADD"
             why.append(f"Trend and momentum are positive (score {s:.0f}). Fine to hold; you could add on a pullback.")
         else:
@@ -108,6 +112,9 @@ def stock_verdict(a: dict, value: float, pnl_pct: float, pnl_abs: float, days_to
         why.append(f"No strong edge either way (score {s:.0f}). Holding is reasonable; review if it falls below the stop.")
 
     price = a["price"]
+    if pnl_pct < 0 and action.startswith("HOLD"):
+        why.append(f"Reminder: you are down {abs(pnl_pct):.1f}% on this position. The score rates the chart, not your profit: "
+                   "a stock can be in an uptrend and still be below the price you paid.")
     if trailing_stop and a["price"] < trailing_stop:
         why.insert(0, f"Price ₹{a['price']:.2f} is below its trailing stop (₹{trailing_stop:.2f} = 6-month high minus 3 x ATR): the uptrend that justified holding has broken.")
         if action in ("HOLD", "HOLD / ADD", "REDUCE / WATCH"):
@@ -132,6 +139,30 @@ def stock_verdict(a: dict, value: float, pnl_pct: float, pnl_abs: float, days_to
     if weight_pct > settings["max_position_pct"] and "HOLD" in action:
         why.append(f"Concentration: {weight_pct:.0f}% of your portfolio is in this one stock (limit {settings['max_position_pct']:.0f}%).")
     return {"action": action, "urgency": urgency, "why": why, "est_round_trip_cost": cost}
+
+
+def position_info(a: dict, avg_price: float, qty: float, cfg: dict, total: float = 0.0) -> dict:
+    """What the analysis means for someone who ALREADY owns the stock at avg_price."""
+    price = a["price"]
+    value, cost = price * qty, avg_price * qty
+    pnl, pnl_pct = value - cost, 100 * (price / avg_price - 1)
+    v = stock_verdict(a, value, pnl_pct, pnl, None, 100 * value / total if total else 0, cfg)
+    stop = a["plan"]["stop_loss"]
+    stop_dist = 100 * (price - stop) / price
+    swing = 100 * a["plan"]["atr"] / price
+    week = swing * 2.2
+    lines = []
+    if pnl < 0:
+        lines.append(f"You bought at ₹{avg_price:,.2f}; it is ₹{price:,.2f} now, so you are down {abs(pnl_pct):.1f}% (₹{abs(pnl):,.0f}).")
+        if a["score"] >= 10:
+            tone = "within a normal one-week range" if abs(pnl_pct) <= week else "larger than a normal one-week move"
+            lines.append(f"This stock typically swings about ±{swing:.1f}% a day (±{week:.0f}% over a week), so this dip is {tone}.")
+    else:
+        lines.append(f"You are up {pnl_pct:.1f}% (₹{pnl:,.0f}) on this position.")
+    lines.append(f"Exit rule: sell if it closes below ₹{stop:,.2f} ({stop_dist:.1f}% under today's price). Until then the plan is to hold; do not decide on one red day.")
+    return {"qty": qty, "avg_price": round(avg_price, 2), "value": round(value, 2), "pnl": round(pnl, 2), "pnl_pct": round(pnl_pct, 1),
+            "stop": stop, "stop_distance_pct": round(stop_dist, 1), "daily_swing_pct": round(swing, 1),
+            "action": v["action"], "urgency": v["urgency"], "why": lines + v["why"]}
 
 
 def mf_verdict(a: dict | None, item: dict, sip: dict | None, over_cap: float, cap_pct: float, is_metal: bool) -> dict:
@@ -239,6 +270,10 @@ def analyze_portfolio(pf: dict, settings: dict | None = None, scan: dict | None 
         sym = sym_map.get(h["isin"])
         yahoo_syms[h["isin"]] = (sym + ".NS") if sym else None
     px = data.get_prices([y for y in yahoo_syms.values() if y], "2y")
+    try:
+        official = data.official_closes()
+    except Exception:
+        official = None
     for h in pf.get("stocks", []):
         y = yahoo_syms[h["isin"]]
         df = px.get(y) if y else None
@@ -279,7 +314,15 @@ def analyze_portfolio(pf: dict, settings: dict | None = None, scan: dict | None 
                                 "avg_price": h.get("avg_price"), "price": round(price, 2), "value": round(value, 2),
                                 "invested": round(cost, 2), "pnl": round(pnl, 2), "pnl_pct": round(pnl_pct, 1),
                                 "short_term_gain": round(st_gain, 2), "long_term_gain": round(lt_gain, 2), "days_to_long_term": days_to_lt, "trailing_stop": trail}
+        if a.get("ok"):
+            item["day_change_pct"] = a["day_change_pct"]
+            item["day_pnl"] = round(h["qty"] * (a["price"] - a["prev_close"]), 2)
         item["analysis"] = a
+        if df is not None and len(df):
+            try:
+                item["price_check"] = data.verify_price((y or "").replace(".NS", ""), price, df.index[-1], official)
+            except Exception:
+                item["price_check"] = None
         stock_items.append(item)
 
     # ---------------- mutual funds
@@ -328,7 +371,8 @@ def analyze_portfolio(pf: dict, settings: dict | None = None, scan: dict | None 
                        "pnl_pct": round(100 * pnl / m["invested"], 1) if m.get("invested") else None,
                        "xirr_pct": round(100 * x, 1) if x is not None else None,
                        "is_precious_metal": metal, "sip": sip, "performance": perf, "analysis": a, "verdict": v,
-                       "matched_fund": (it["_r"] or {}).get("name")})
+                       "matched_fund": (it["_r"] or {}).get("name"),
+                       "nav_date": str(nav.index[-1].date()) if nav is not None and len(nav) else None})
 
     # stock verdicts (need weights)
     for it in stock_items:
@@ -424,7 +468,7 @@ def analyze_portfolio(pf: dict, settings: dict | None = None, scan: dict | None 
                         "move the needle on your total. Fewer, higher-quality positions (or an index fund) work better.")
 
     return {"as_of": str(today()), "regime": regime, "allocation": alloc,
-            "totals": {"value": round(total, 2), "invested": round(sum(i["invested"] for i in stock_items) + sum((m['invested'] or 0) for m in mf_out), 2),
+            "totals": {"day_pnl": round(sum(i.get("day_pnl", 0) for i in stock_items), 2), "value": round(total, 2), "invested": round(sum(i["invested"] for i in stock_items) + sum((m['invested'] or 0) for m in mf_out), 2),
                        "pnl": round(sum(i["pnl"] for i in stock_items) + sum(m["pnl"] for m in mf_out), 2)},
             "stocks": [_clean(i) for i in stock_items], "mutual_funds": [_clean(i) for i in mf_out],
             "actions": actions, "redeploy": ideas, "insights": insights,

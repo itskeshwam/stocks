@@ -145,3 +145,22 @@ def test_missing_price_data_degrades_gracefully(offline, monkeypatch):
     pf = pfm.import_files([(k, fn()) for k, fn in fx.ALL.items()])["portfolio"]
     res = an.analyze_portfolio(pf, {}, None, with_news=False)
     assert all(s["verdict"]["action"] == "NO DATA" for s in res["stocks"])
+
+
+def test_losing_position_in_uptrend_is_never_told_to_add():
+    for pnl in (-0.5, -2.0, -10.0):
+        v = an.stock_verdict(_a(56), 3000, pnl, pnl * 30, None, 5, CFG)
+        assert v["action"] == "HOLD (in loss, trend intact)" and "ADD" not in v["action"]
+        assert any("down" in w and "not your profit" in w for w in v["why"])
+        assert any("averaging down" in w for w in v["why"])
+    assert an.stock_verdict(_a(56), 3000, 5.0, 150, None, 5, CFG)["action"] == "HOLD / ADD"
+
+
+def test_position_info_engineers_india_case():
+    a = _a(56, price=299.05)
+    a["plan"] = {"stop_loss": 274.04, "atr": 12.5}
+    p = an.position_info(a, 305.0, 10, CFG)
+    assert p["pnl"] < 0 and p["pnl_pct"] == pytest.approx(-2.0, abs=0.15) and p["action"].startswith("HOLD (in loss")
+    assert any("Exit rule" in w and "274.04" in w for w in p["why"]) and any("normal one-week range" in w for w in p["why"])
+    q = an.position_info(a, 205.0, 10, CFG)
+    assert q["pnl_pct"] == pytest.approx(45.9, abs=0.1) and q["action"] == "HOLD / ADD"

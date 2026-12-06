@@ -111,12 +111,16 @@ def me():
 
 # ------------------------------------------------------------------ data endpoints
 @app.get("/api/lookup")
-def api_lookup(q: str = ""):
+def api_lookup(q: str = "", price: float | None = None, qty: float | None = None):
     q2 = security.clean_query(q)
     if not q2:
         return J({"ok": False, "error": "Enter a stock name or NSE ticker (letters and numbers only)."}, 400)
     pf = pfm.load()
-    return J(lk.lookup(q2, get_settings(), pf if pf.get("stocks") or pf.get("mfs") else None))
+    if price is not None and not (0 < price < 1e7):
+        return J({"ok": False, "error": "Buy price must be a positive number."}, 400)
+    if qty is not None and not (0 < qty < 1e8):
+        return J({"ok": False, "error": "Quantity must be a positive number."}, 400)
+    return J(lk.lookup(q2, get_settings(), pf if pf.get("stocks") or pf.get("mfs") else None, price, qty))
 
 
 @app.get("/api/scan")

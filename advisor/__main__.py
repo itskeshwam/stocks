@@ -83,6 +83,18 @@ def cmd_alerts(a):
     return 0
 
 
+def cmd_briefing(a):
+    from . import briefing
+    return briefing.run(ci=a.ci)
+
+
+def cmd_export(a):
+    from . import briefing
+    print(briefing.export_for_github())
+    print("This string contains your holdings (no name/PAN/phone). Keep the repo PRIVATE.")
+    return 0
+
+
 def cmd_analyze(a):
     from . import lookup
     r = lookup.lookup(a.symbol)
@@ -147,6 +159,8 @@ def main(argv=None):
     s = sub.add_parser("serve"); s.add_argument("--port", type=int, default=8765); s.set_defaults(fn=cmd_serve)
     s = sub.add_parser("scan"); s.add_argument("--notify", action="store_true"); s.add_argument("--ci", action="store_true", help="no local data"); s.set_defaults(fn=cmd_scan)
     sub.add_parser("alerts").set_defaults(fn=cmd_alerts)
+    s = sub.add_parser("briefing"); s.add_argument("--ci", action="store_true"); s.set_defaults(fn=cmd_briefing)
+    sub.add_parser("export-portfolio").set_defaults(fn=cmd_export)
     s = sub.add_parser("analyze"); s.add_argument("symbol"); s.set_defaults(fn=cmd_analyze)
     s = sub.add_parser("import"); s.add_argument("files", nargs="+"); s.set_defaults(fn=cmd_import)
     s = sub.add_parser("backtest"); s.add_argument("--limit", type=int, default=0); s.set_defaults(fn=cmd_backtest)

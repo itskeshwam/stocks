@@ -40,10 +40,9 @@ if errorlevel 2 goto skiptg
 :skiptg
 
 echo.
-choice /c YN /m "Step 3: run a daily portfolio check at 4:15 PM on weekdays (runs when this PC is on)"
-if errorlevel 2 goto skipsched
-set "PYW=%~dp0.venv\Scripts\pythonw.exe"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$a=New-ScheduledTaskAction -Execute '%PYW%' -Argument '-m advisor alerts' -WorkingDirectory '%~dp0'; $t=New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 4:15PM; $s=New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; Register-ScheduledTask -TaskName 'StockAdvisorAlerts' -Action $a -Trigger $t -Settings $s -Force | Out-Null; Write-Host 'Scheduled task created.'"
+echo Step 3: the 9 AM Telegram briefing is sent by GitHub (not this PC), so it works with the laptop closed.
+echo         Follow README section 4 to add your secrets. To send your portfolio too, run:  export-portfolio.bat
+powershell -NoProfile -Command "Unregister-ScheduledTask -TaskName 'StockAdvisorAlerts' -Confirm:$false -ErrorAction SilentlyContinue"
 :skipsched
 
 echo.

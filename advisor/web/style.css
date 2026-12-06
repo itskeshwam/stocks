@@ -42,3 +42,4 @@ details>summary{cursor:pointer;font-weight:600;padding:6px 0}
 @keyframes s{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spinner{animation:none}}
 a{color:var(--brand)}
+.grow{flex:1;min-width:130px}

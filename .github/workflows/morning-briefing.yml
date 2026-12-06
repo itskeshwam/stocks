@@ -1,0 +1,34 @@
+name: Morning briefing
+
+on:
+  schedule:
+    - cron: "30 3 * * 1-5"    # 03:30 UTC = 09:00 AM IST, Monday-Friday
+  workflow_dispatch: {}        # lets you press "Run workflow" to test it
+
+permissions:
+  contents: read
+
+concurrency:
+  group: morning-briefing
+  cancel-in-progress: true
+
+jobs:
+  briefing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Scan the market, review your portfolio, send Telegram message
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PORTFOLIO_DATA: ${{ secrets.PORTFOLIO_DATA }}   # optional; created by: python -m advisor export-portfolio
+          STOCK_ADVISOR_HOME: ${{ runner.temp }}/stock_advisor
+        run: python -m advisor briefing --ci

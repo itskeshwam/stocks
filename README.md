@@ -21,10 +21,13 @@ The server only listens on `127.0.0.1`. To reach it from your iPhone/Android sec
 3. It works whenever the PC is on and awake. Never use Tailscale "Funnel" (that makes it public).
 > Use your **personal** laptop for this. Work laptops are usually managed by your employer; keep your finances and a VPN off it.
 
-## 4. Telegram alerts
-`setup.bat` walks you through creating a bot (@BotFather) and detects your chat ID automatically.
-* **Daily market scan** (works even when your PC is off): runs on GitHub Actions in your *private* repo at 4:10 PM IST. Add two repo secrets: Settings → Secrets and variables → Actions → `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (the setup script prints the chat id). This job never sees your portfolio.
-* **Portfolio alerts** (SELL/EXIT signals on *your* holdings): run by a Windows scheduled task at 4:15 PM on weekdays when the PC is on. Only changes are sent.
+## 4. The 9 AM Telegram message (works with your laptop closed)
+A GitHub Actions job (`.github/workflows/morning-briefing.yml`) runs at **9:00 AM IST, Monday-Friday** on GitHub's servers, so it does not depend on your laptop. It sends one message: market mood, your portfolio and anything needing attention, and 1-3 affordable ideas. (GitHub can start scheduled jobs a few minutes late, sometimes up to ~30 min at busy times. If a repo has no activity for 60 days GitHub pauses schedules: press "Run workflow" once to wake it.)
+1. Run `setup.bat` → Telegram step (creates the bot and finds your chat id).
+2. In GitHub: Settings → Secrets and variables → Actions → New repository secret: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+3. To include **your portfolio** in the message, double-click `export-portfolio.bat` (copies an encrypted-in-transit string to your clipboard) and save it as a third secret named `PORTFOLIO_DATA`. Re-do this whenever you re-import from Groww. It contains holdings only, no name/PAN/phone. **The repo must be Private** and the job never prints portfolio details to its log.
+4. Test: Actions tab → "Morning briefing" → Run workflow.
+No more messages at "laptop open": the old Windows scheduled task is removed by `setup.bat`. To remove it by hand: `Unregister-ScheduledTask -TaskName StockAdvisorAlerts -Confirm:$false` in PowerShell.
 
 ## 5. Security model
 | Layer | What it does |
@@ -39,7 +42,15 @@ The server only listens on `127.0.0.1`. To reach it from your iPhone/Android sec
 
 GitHub Pages is *not* used: private Pages needs paid GitHub Enterprise, and a public Pages site would expose your data.
 
-## 6. How good is it? (honest)
+## 6. Where the prices come from (and how they are checked)
+| Data | Source | Check |
+|---|---|---|
+| Stock prices | Yahoo Finance daily bars | Compared with **NSE's official end-of-day file**. In an audit of 198 random Nifty 500 stocks, closes matched NSE exactly in 198/198 cases. A mismatch >0.3% is flagged in red in the app. |
+| Mutual fund NAV | AMFI via mfapi.in | NAVs are published once a day in the evening, so a fund's NAV date is shown. |
+| Freshness | Cache is refreshed after each 3:45 PM close, so a mid-session price is never shown as the final close. |  |
+Every price shows its date and whether it is "last close" or "live (delayed)". **"Today" (one-day change) and "Total P&L" (since you bought) are different numbers**: a stock can be red today and still be in profit overall, or the reverse. The app now shows both, and for any stock you type in you can add your buy price to see your own profit/loss and exit level.
+
+## 7. How good is it? (honest)
 The engine was back-tested on 499 Nifty 500 stocks over ~6 years. Using a strict train (≤2022) / validation (2023) / test (2024+) split, only a few signals held up: **12-month momentum, closeness to the 52-week high, trend and relative strength**. RSI, MACD, Bollinger and volume showed no stable edge, so they are shown as context but **not scored**.
 * Top-signal stocks (score ≥ 45) were higher after 20 trading days **~53% of the time vs ~51% for all stocks** in the 2024+ test period (avg +1.8% vs +1.2%). That is a small tilt.
 * Simulated trades with stops and costs earned about **+0.5% per trade** out of sample.
@@ -49,11 +60,11 @@ The engine was back-tested on 499 Nifty 500 stocks over ~6 years. Using a strict
 
 Re-run the study any time: `.venv\Scripts\python -m advisor backtest`.
 
-## 7. Commands
+## 8. Commands
 ```
-python -m advisor serve | scan [--notify] | alerts | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
-python -m pytest        # 56 tests
+python -m advisor serve | briefing | export-portfolio | scan | alerts | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
+python -m pytest        # 63 tests
 ```
 
-## 8. Tax notes (approximate, verify with a professional)
+## 9. Tax notes (approximate, verify with a professional)
 Equity: short-term (<12 months) 20%, long-term 12.5% above ₹1.25 lakh/yr. Gold/silver fund-of-funds: gains taxed at slab rate if held <24 months. Capital losses offset capital gains and carry forward 8 years if you file on time.

@@ -265,6 +265,8 @@ def analyze(df: pd.DataFrame, bench: pd.Series | None = None, market_regime: dic
         "ok": True,
         "as_of": str(pd.Timestamp(last).date()),
         "price": round(float(row["close"]), 2),
+        "prev_close": round(float(df["Close"].iloc[-2]), 2),
+        "day_change_pct": round(100 * (float(df["Close"].iloc[-1]) / float(df["Close"].iloc[-2]) - 1), 2),
         "score": round(score, 1),
         "components": comp,
         "action": action_for(score),

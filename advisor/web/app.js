@@ -66,6 +66,20 @@ function bullets(list, cls) { return list && list.length ? h("ul", { class: "pm 
 function spin(msg) { return h("div", { class: "card row" }, h("span", { class: "spinner" }), h("span", { class: "mute" }, msg)); }
 function disclaimer() { return h("p", { class: "mute small" }, "Research aid, not investment advice. Markets are uncertain and you can lose money. Never invest money you cannot afford to lose."); }
 
+function priceLine(a, pc) {
+  const chg = a.day_change_pct;
+  const cls = pc && pc.status === "mismatch" ? "notice err" : pc && pc.status === "verified" ? "notice ok" : "notice";
+  return h("div", {}, h("div", { class: "row sb" }, h("span", { class: "big" }, "₹" + a.price),
+    chg != null ? h("span", { class: chg >= 0 ? "up" : "down" }, `${sgn(chg, 2)}% today (prev close ₹${a.prev_close})`) : null),
+    pc ? h("div", { class: cls }, pc.text) : null);
+}
+function positionCard(p) {
+  return h("div", { class: "card" }, h("h2", {}, "Your position"),
+    h("div", { class: "row sb" }, h("span", { class: "big " + (p.pnl >= 0 ? "up" : "down") }, `${sgn(p.pnl_pct)}%`), h("span", { class: "pill " + actionClass(p.action) }, p.action)),
+    h("dl", { class: "kv" }, h("dt", {}, "Bought at"), h("dd", {}, "₹" + p.avg_price), h("dt", {}, "Quantity"), h("dd", {}, p.qty), h("dt", {}, "Value now"), h("dd", {}, inr(p.value)),
+      h("dt", {}, "Profit / loss"), h("dd", { class: p.pnl >= 0 ? "up" : "down" }, inr(p.pnl)), h("dt", {}, "Exit if it closes below"), h("dd", { class: "down" }, `₹${p.stop} (${p.stop_distance_pct}% away)`)),
+    bullets(p.why, "neu"), h("p", { class: "mute small" }, "Source of buy price: " + p.source + ". Today's red/green change (as on Groww) is different from your overall profit or loss."));
+}
 function confidenceBlock(a) {
   const c = a.confidence, hist = c.history || {};
   const cls = c.score < 40 ? "red" : c.score < 65 ? "amber" : "";
@@ -161,17 +175,22 @@ function viewToday() {
 }
 
 function viewCheck() {
-  const out = [h("div", { class: "card" }, h("h2", {}, "Is this stock a good buy?"),
-    h("form", { onsubmit: (e) => { e.preventDefault(); openLookup(e.target.elements.q.value); } },
-      h("label", { for: "q" }, "Company name or NSE ticker"), h("div", { class: "row" },
-        h("input", { id: "q", name: "q", type: "text", placeholder: "e.g. RELIANCE, TCS, Tata Motors", autocomplete: "off", autocapitalize: "characters", value: (state.lookup && state.lookup.q) || "", maxlength: 40, required: true, style: null }),
-        h("button", { type: "submit", disabled: state.busy.lookup }, "Analyse"))))];
+  const L0 = state.lookup || {};
+  const out = [h("div", { class: "card" }, h("h2", {}, "Is this stock a good buy (or hold)?"),
+    h("form", { onsubmit: (e) => { e.preventDefault(); const f = e.target.elements; openLookup(f.q.value, f.price.value, f.qty.value); } },
+      h("label", { for: "q" }, "Company name or NSE ticker"),
+      h("input", { id: "q", name: "q", type: "text", placeholder: "e.g. RELIANCE, TCS, Engineers India", autocomplete: "off", autocapitalize: "characters", value: L0.q || "", maxlength: 40, required: true }),
+      h("div", { class: "row" }, h("div", { class: "grow" }, h("label", { for: "price" }, "I own it: my buy price ₹ (optional)"), h("input", { id: "price", name: "price", type: "number", step: "any", min: "0", inputmode: "decimal", value: L0.price || "" })),
+        h("div", { class: "grow" }, h("label", { for: "qty" }, "Quantity (optional)"), h("input", { id: "qty", name: "qty", type: "number", step: "any", min: "0", inputmode: "decimal", value: L0.qty || "" }))),
+      h("p", {}, h("button", { type: "submit", disabled: state.busy.lookup }, "Analyse"))))];
   const L = state.lookup;
   if (state.busy.lookup) out.push(spin("Analysing…"));
   else if (L && L.error) out.push(h("div", { class: "notice err" }, L.error));
   else if (L && L.data) {
     const d = L.data, a = d.analysis;
-    out.push(h("div", { class: "card" }, h("div", { class: "row sb" }, h("div", {}, h("div", { class: "big" }, d.verdict), h("div", { class: "mute" }, `${d.name} (${d.symbol}) · as of ${a.as_of}`)))));
+    out.push(h("div", { class: "card" }, h("div", { class: "row sb" }, h("div", {}, h("div", { class: "big" }, d.verdict), h("div", { class: "mute" }, `${d.name} (${d.symbol})`))),
+      priceLine(a, d.price_check)));
+    if (d.position) out.push(positionCard(d.position));
     if (d.expectation) out.push(h("div", { class: "notice" }, d.expectation));
     out.push(analysisCard(a, d.name, d.symbol));
     if (d.sizing) out.push(h("div", { class: "card" }, h("h2", {}, "How much?"), d.sizing.qty ? [
@@ -185,10 +204,13 @@ function viewCheck() {
   out.push(disclaimer());
   return out;
 }
-async function openLookup(q) {
-  state.tab = "check"; state.lookup = { q }; state.busy.lookup = true; render(); window.scrollTo(0, 0);
-  try { state.lookup = { q, data: await api("/api/lookup?q=" + encodeURIComponent(q)) }; }
-  catch (e) { if (e.message !== "auth") state.lookup = { q, error: e.message }; }
+async function openLookup(q, price, qty) {
+  state.tab = "check"; state.lookup = { q, price, qty }; state.busy.lookup = true; render(); window.scrollTo(0, 0);
+  let url = "/api/lookup?q=" + encodeURIComponent(q);
+  if (price) url += "&price=" + encodeURIComponent(price);
+  if (price && qty) url += "&qty=" + encodeURIComponent(qty);
+  try { state.lookup = { q, price, qty, data: await api(url) }; }
+  catch (e) { if (e.message !== "auth") state.lookup = { q, price, qty, error: e.message }; }
   state.busy.lookup = false; render();
 }
 
@@ -209,12 +231,16 @@ function holdingCard(it) {
   return h("div", { class: "card" },
     h("div", { class: "row sb" }, h("div", {}, h("strong", {}, it.name), h("div", { class: "mute small" }, isMf ? `${it.category} · ${it.sub_category}` : `${it.qty} sh @ ₹${num(it.avg_price, 2)}`)),
       h("span", { class: "pill " + actionClass(v.action) }, v.action)),
-    h("dl", { class: "kv" }, h("dt", {}, "Value"), h("dd", {}, inr(it.value)), h("dt", {}, "P&L"), h("dd", { class: it.pnl >= 0 ? "up" : "down" }, `${inr(it.pnl)} (${sgn(it.pnl_pct)}%)`),
+    h("dl", { class: "kv" }, h("dt", {}, "Value"), h("dd", {}, inr(it.value)),
+      it.day_change_pct != null ? [h("dt", {}, "Today"), h("dd", { class: it.day_change_pct >= 0 ? "up" : "down" }, `${sgn(it.day_change_pct, 2)}% (${inr(it.day_pnl)})`)] : null,
+      h("dt", {}, "Total P&L (since you bought)"), h("dd", { class: it.pnl >= 0 ? "up" : "down" }, `${inr(it.pnl)} (${sgn(it.pnl_pct)}%)`),
       isMf && it.xirr_pct != null ? [h("dt", {}, "XIRR (annualised)"), h("dd", {}, sgn(it.xirr_pct) + "%")] : null,
       isMf && it.sip ? [h("dt", {}, "Active SIP"), h("dd", {}, `${inr(it.sip.monthly_amount)}/month`)] : null,
       a && a.score !== undefined ? [h("dt", {}, "Signal score / conviction"), h("dd", {}, `${num(a.score, 0)} / ${a.confidence.score}`)] : null,
       !isMf && it.trailing_stop ? [h("dt", {}, "Trailing stop"), h("dd", {}, "₹" + it.trailing_stop)] : null,
       isMf && it.performance && it.performance.from_peak_pct != null ? [h("dt", {}, "From 1-year peak"), h("dd", { class: "down" }, sgn(it.performance.from_peak_pct) + "%")] : null),
+    it.price_check ? h("div", { class: "small " + (it.price_check.status === "mismatch" ? "down" : "mute") }, (it.price_check.status === "verified" ? "✓ " : it.price_check.status === "mismatch" ? "⚠ " : "") + it.price_check.text) : null,
+    isMf && it.nav_date ? h("div", { class: "small mute" }, `NAV as of ${it.nav_date} (AMFI; funds update once a day, in the evening).`) : null,
     h("details", {}, h("summary", {}, "Why this verdict"), bullets(v.why, "neu"),
       isMf && v.sip && v.sip !== "n/a" ? h("p", { class: "small" }, "SIP: " + v.sip) : null,
       a && a.reasons ? [bullets(a.reasons.positives, "pos"), bullets(a.reasons.negatives, "neg")] : null));
@@ -249,6 +275,7 @@ function viewPortfolio() {
   out.push(h("div", { class: "card" }, h("div", { class: "row sb" }, h("h2", {}, "Your portfolio"), h("span", { class: "mute small" }, "as of " + A.as_of)),
     h("div", { class: "big" }, inr(A.totals.value)),
     h("div", { class: A.totals.pnl >= 0 ? "up" : "down" }, `${sgn(A.totals.pnl, 0)} (${sgn(100 * A.totals.pnl / (A.totals.invested || 1))}%) since investing ${inr(A.totals.invested)}`),
+    A.totals.day_pnl != null ? h("div", { class: "small " + (A.totals.day_pnl >= 0 ? "up" : "down") }, `Stocks today: ${sgn(A.totals.day_pnl, 0)} (one day only)`) : null,
     h("div", { class: "alloc", role: "img", "aria-label": "Allocation" },
       h("i", { class: "a1", var: { "--w": 100 * al.stocks / al.total } }), h("i", { class: "a2", var: { "--w": 100 * (al.mutual_funds - al.precious_metals) / al.total } }), h("i", { class: "a3", var: { "--w": 100 * al.precious_metals / al.total } })),
     h("div", { class: "small mute" }, `Stocks ${inr(al.stocks)} · Funds ${inr(al.mutual_funds - al.precious_metals)} · Gold/silver ${inr(al.precious_metals)} (${num(al.precious_metals_pct, 0)}%, suggested cap ${al.precious_metals_cap_pct}%)`)));

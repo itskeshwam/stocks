@@ -1,0 +1,14 @@
+# NEVER commit personal data, secrets or caches
+.env
+*.env
+data/
+.venv/
+__pycache__/
+*.pyc
+*.xlsx
+*.xls
+*.csv.bak
+portfolio*.json
+settings.json
+auth.json
+.pytest_cache/

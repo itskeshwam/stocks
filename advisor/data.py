@@ -14,6 +14,7 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from datetime import time as time_
 from pathlib import Path
 
 import numpy as np
@@ -53,12 +54,41 @@ def _norm_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
     return df[~df.index.duplicated(keep="last")].sort_index()
 
 
-def _cache_ttl_prices() -> float:
-    # Short TTL while the Indian market is open, long otherwise.
-    now = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
-    if now.weekday() < 5 and 9 <= now.hour < 16:
-        return 15 * 60
-    return 6 * 3600
+IST = timezone(timedelta(hours=5, minutes=30))
+OPEN_T, CLOSE_T, SETTLED_T = time_(9, 15), time_(15, 30), time_(15, 45)
+
+
+def now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+def market_open(now: datetime | None = None) -> bool:
+    now = now or now_ist()
+    return now.weekday() < 5 and OPEN_T <= now.time() < CLOSE_T
+
+
+def last_settled(now: datetime | None = None) -> datetime:
+    """Most recent moment (15:45 IST on a weekday) after which the day's FINAL prices exist."""
+    now = now or now_ist()
+    d = now.date()
+    for _ in range(10):
+        t = datetime.combine(d, SETTLED_T, IST)
+        if d.weekday() < 5 and t <= now:
+            return t
+        d -= timedelta(days=1)
+    return now - timedelta(days=1)
+
+
+def price_cache_ok(path: Path, now: datetime | None = None) -> bool:
+    """Cache is usable if (market open) it is < 10 min old, or (market closed) it was fetched AFTER the last close.
+    This avoids showing a mid-session partial candle as if it were the final close."""
+    if not path.exists():
+        return False
+    now = now or now_ist()
+    m = datetime.fromtimestamp(path.stat().st_mtime, IST)
+    if market_open(now):
+        return (now - m).total_seconds() < 10 * 60
+    return m >= last_settled(now)
 
 
 def get_prices(symbols: list[str], period: str = "2y", force: bool = False) -> dict[str, pd.DataFrame]:
@@ -66,10 +96,9 @@ def get_prices(symbols: list[str], period: str = "2y", force: bool = False) -> d
     import yfinance as yf
     out: dict[str, pd.DataFrame] = {}
     todo: list[str] = []
-    ttl = _cache_ttl_prices()
     for s in dict.fromkeys(symbols):
         p = cache_dir() / f"px_{_safe(s)}_{period}.csv"
-        if not force and _fresh(p, ttl):
+        if not force and price_cache_ok(p):
             try:
                 out[s] = pd.read_csv(p, index_col=0, parse_dates=True)
                 continue
@@ -363,3 +392,58 @@ def mf_nav_history(code: int | str) -> pd.DataFrame | None:
         if p.exists():
             return pd.read_csv(p, index_col=0, parse_dates=True)
         return None
+
+
+# ------------------------------------------------------------------ price verification
+def _bhav_path(d) -> Path:
+    return cache_dir() / f"bhav_{d:%Y%m%d}.csv"
+
+
+def official_closes(max_back: int = 7) -> dict | None:
+    """Latest NSE end-of-day closes {'date': date, 'close': {SYMBOL: price}} from the exchange's own bhavcopy."""
+    d = now_ist().date()
+    for _ in range(max_back):
+        if d.weekday() < 5:
+            p = _bhav_path(d)
+            text = None
+            if p.exists():
+                text = p.read_text(encoding="utf-8", errors="ignore")
+            else:
+                try:
+                    r = requests.get(f"https://archives.nseindia.com/products/content/sec_bhavdata_full_{d:%d%m%Y}.csv",
+                                     headers=UA, timeout=TIMEOUT)
+                    if r.ok and "CLOSE_PRICE" in r.text[:400]:
+                        df = pd.read_csv(io.StringIO(r.text))
+                        df.columns = [c.strip() for c in df.columns]
+                        df = df[df["SERIES"].astype(str).str.strip() == "EQ"][["SYMBOL", "CLOSE_PRICE"]]
+                        text = df.to_csv(index=False)
+                        p.write_text(text, encoding="utf-8")
+                except Exception:
+                    text = None
+            if text:
+                df = pd.read_csv(io.StringIO(text))
+                df["CLOSE_PRICE"] = pd.to_numeric(df["CLOSE_PRICE"], errors="coerce")
+                return {"date": d, "close": dict(zip(df["SYMBOL"].str.strip(), df["CLOSE_PRICE"]))}
+        d -= timedelta(days=1)
+    return None
+
+
+def verify_price(symbol: str, price: float, price_date, official: dict | None = None) -> dict:
+    """Compare our price with NSE's official close for the same day. Never raises."""
+    pdate = pd.Timestamp(price_date).date()
+    live = market_open() and pdate >= now_ist().date()
+    base = {"price": round(float(price), 2), "date": str(pdate), "source": "Yahoo Finance"}
+    if live:
+        return {**base, "status": "live", "text": f"Live price, delayed up to ~15 min. Last bar is today ({pdate:%d %b}); the official close comes after 3:30 PM."}
+    off = official if official is not None else official_closes()
+    if not off or symbol not in off["close"]:
+        return {**base, "status": "unverified", "text": f"Last close, {pdate:%d %b %Y}. Could not cross-check with NSE (index/ETF/MF or NSE unreachable)."}
+    if off["date"] != pdate:
+        return {**base, "status": "unverified", "text": f"Last close, {pdate:%d %b %Y} (NSE file is for {off['date']:%d %b})."}
+    nse = float(off["close"][symbol])
+    diff = 100 * (float(price) / nse - 1)
+    if abs(diff) <= 0.3:
+        return {**base, "status": "verified", "nse_close": round(nse, 2), "diff_pct": round(diff, 2),
+                "text": f"Last close, {pdate:%d %b %Y}. Matches NSE's official close (₹{nse:.2f})."}
+    return {**base, "status": "mismatch", "nse_close": round(nse, 2), "diff_pct": round(diff, 2),
+            "text": f"WARNING: our price ₹{price:.2f} differs from NSE's official close ₹{nse:.2f} ({diff:+.1f}%). Trust NSE/Groww and refresh."}

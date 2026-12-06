@@ -127,3 +127,93 @@ def test_lookup_verdict_matches_conviction(monkeypatch):
     assert r["sizing"]["qty"] >= 1 and r["sizing"]["max_loss_at_stop"] <= 1000 * 1.2
     monkeypatch.setattr(data, "find_symbol", lambda q: [])
     assert lookup.lookup("ZZZ")["ok"] is False
+
+
+def test_briefing_roundtrip_and_message(monkeypatch):
+    from advisor import briefing, portfolio as pfm
+    from tests import fixtures as fx
+    pf = pfm.import_files([(k, fn()) for k, fn in fx.ALL.items()])["portfolio"]
+    s = briefing.encode_portfolio(pf)
+    assert len(s) < briefing.SECRET_LIMIT
+    back = briefing.decode_portfolio(s)
+    assert back["stocks"] == pf["stocks"] and back["mf_txns"] == pf["mf_txns"] and back["mfs"] == pf["mfs"]
+    assert {o["isin"]: o["symbol"] for o in back["stock_orders"]}["INE000A01011"] == "ALPHA"
+    blob = json.dumps(back)
+    for secret in fx.FAKE.values():
+        assert secret not in blob
+    res = {"totals": {"value": 5000, "pnl": -300, "day_pnl": -40}, "regime": {"label": "Mixed", "nifty": 1, "vs_200dma_pct": 2},
+           "stocks": [{"name": "Eng <India>", "value": 3000, "day_change_pct": -3.7, "pnl_pct": -2.0, "verdict": {"action": "HOLD (in loss, trend intact)"}, "price_check": {"status": "mismatch"}}],
+           "actions": [{"priority": 1, "text": "Sell <x>"}, {"priority": 4, "text": "ignored cleanup"}]}
+    from datetime import datetime
+    msg = briefing.build_message({"regime": res["regime"], "buys": []}, res, datetime(2026, 12, 7, 9, 0))
+    assert "Good morning - Mon 07 Dec" in msg and "-3.7% on the day" in msg and "Eng &lt;India&gt;" in msg and "Sell &lt;x&gt;" in msg
+    assert "ignored cleanup" not in msg and "Price check failed" in msg and "not advice" in msg.lower()
+    quiet = briefing.build_message(None, {**res, "actions": [], "stocks": []})
+    assert "No action needed" in quiet
+
+
+def test_briefing_run_sends_and_logs_nothing_sensitive(monkeypatch):
+    from advisor import briefing, portfolio as pfm
+    from tests import fixtures as fx
+    pf = pfm.import_files([(k, fn()) for k, fn in fx.ALL.items()])["portfolio"]
+    monkeypatch.setenv("PORTFOLIO_DATA", briefing.encode_portfolio(pf))
+    sent, logs = [], []
+    monkeypatch.setattr(briefing.scanner, "run_scan", lambda *a, **k: {"regime": {"label": "Bullish", "nifty": 1, "vs_200dma_pct": 1}, "buys": []})
+    monkeypatch.setattr(briefing.analysis, "analyze_portfolio", lambda *a, **k: {"totals": {"value": 1234, "pnl": 5, "day_pnl": 1}, "regime": {}, "stocks": [], "actions": []})
+    monkeypatch.setattr(briefing.notify, "send", lambda m, *a, **k: sent.append(m) or True)
+    assert briefing.run(ci=True, log=logs.append) == 0
+    assert "1,234" in sent[0] and all("1,234" not in l and "ALPHA" not in l for l in logs)
+    # failure path still tells the user
+    monkeypatch.setattr(briefing.scanner, "run_scan", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    sent.clear()
+    assert briefing.run(ci=True, log=logs.append) == 1 and "failed" in sent[0].lower() and "boom" not in sent[0]
+
+
+def test_price_cache_never_serves_partial_day_after_close(tmp_path):
+    import os
+    from datetime import datetime, timedelta
+    I = data.IST
+    p = tmp_path / "px.csv"; p.write_text("x")
+    def stamp(dt): os.utime(p, (dt.timestamp(), dt.timestamp()))
+    fri_2pm = datetime(2026, 12, 4, 14, 0, tzinfo=I)       # during the session: partial candle
+    stamp(fri_2pm)
+    assert not data.price_cache_ok(p, datetime(2026, 12, 4, 20, 0, tzinfo=I)), "mid-session cache must be refreshed after the close"
+    assert not data.price_cache_ok(p, datetime(2026, 12, 6, 10, 0, tzinfo=I))
+    stamp(datetime(2026, 12, 4, 16, 30, tzinfo=I))           # fetched after final close
+    assert data.price_cache_ok(p, datetime(2026, 12, 6, 10, 0, tzinfo=I)), "final-close cache is valid all weekend"
+    assert data.price_cache_ok(p, datetime(2026, 12, 7, 9, 0, tzinfo=I)), "and until Monday's session"
+    assert not data.price_cache_ok(p, datetime(2026, 12, 7, 12, 0, tzinfo=I)), "during a session only <10 min old"
+    stamp(datetime(2026, 12, 7, 11, 55, tzinfo=I))
+    assert data.price_cache_ok(p, datetime(2026, 12, 7, 12, 0, tzinfo=I))
+    assert not data.price_cache_ok(tmp_path / "missing.csv")
+
+
+def test_verify_price_statuses(monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(data, "market_open", lambda now=None: False)
+    off = {"date": date(2026, 12, 4), "close": {"ENGINERSIN": 299.05}}
+    v = data.verify_price("ENGINERSIN", 299.05, "2026-12-04", off)
+    assert v["status"] == "verified" and "official close" in v["text"]
+    assert data.verify_price("ENGINERSIN", 299.30, "2026-12-04", off)["status"] == "verified"   # within 0.3%
+    m = data.verify_price("ENGINERSIN", 310.0, "2026-12-04", off)
+    assert m["status"] == "mismatch" and "WARNING" in m["text"] and m["diff_pct"] > 3
+    assert data.verify_price("ZZZ", 10, "2026-12-04", off)["status"] == "unverified"
+    assert data.verify_price("ENGINERSIN", 299.05, "2026-12-03", off)["status"] == "unverified"  # different day: never compare
+    monkeypatch.setattr(data, "market_open", lambda now=None: True)
+    monkeypatch.setattr(data, "now_ist", lambda: datetime_(2026, 12, 7, 11, 0))
+    assert data.verify_price("ENGINERSIN", 300, "2026-12-07", off)["status"] == "live"
+
+
+from datetime import datetime as _dt
+
+
+def datetime_(*a):
+    return _dt(*a, tzinfo=data.IST)
+
+
+def test_briefing_skips_unaffordable_ideas():
+    from advisor import briefing
+    mk = lambda sym, price: {"symbol": sym, "confidence": {"score": 55}, "plan": {"price": price, "stop_loss": price * .9, "target_1": price * 1.2}}
+    res = {"totals": {"value": 35000, "pnl": 0, "day_pnl": 0}, "regime": {}, "stocks": [], "actions": []}
+    msg = briefing.build_message({"regime": {}, "buys": [mk("BIGPRICE", 27000), mk("OKPRICE", 800)]}, res)
+    assert "OKPRICE" in msg and "BIGPRICE" not in msg

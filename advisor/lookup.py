@@ -3,11 +3,12 @@ from __future__ import annotations
 import numpy as np
 
 from . import data, signals
-from .analysis import round_trip_cost
+from .analysis import isin_symbol_map, position_info, round_trip_cost
 from .config import DEFAULT_SETTINGS
 
 
-def lookup(query: str, settings: dict | None = None, pf: dict | None = None) -> dict:
+def lookup(query: str, settings: dict | None = None, pf: dict | None = None, own_price: float | None = None,
+           own_qty: float | None = None) -> dict:
     cfg = {**DEFAULT_SETTINGS, **(settings or {})}
     cands = data.find_symbol(query)
     if not cands:
@@ -46,6 +47,23 @@ def lookup(query: str, settings: dict | None = None, pf: dict | None = None) -> 
                                                                            f"and never more than {cfg['max_position_pct']:g}% of the portfolio in one stock."}
         else:
             sizing = {"qty": 0, "note": "Your risk budget is too small for even one share at this stop distance."}
+    # does the user already own it? (from the imported portfolio, or typed in)
+    position = None
+    avg, qty = own_price, own_qty or 1.0
+    if avg is None and pf:
+        sym_map = isin_symbol_map(pf)
+        for h in pf.get("stocks", []):
+            if sym_map.get(h["isin"]) == c["symbol"] and h.get("avg_price"):
+                avg, qty = float(h["avg_price"]), float(h["qty"])
+                break
+    if avg and avg > 0:
+        position = position_info(a, float(avg), float(qty), cfg, total)
+        position["source"] = "typed in" if own_price is not None else "your imported portfolio"
+    price_check = None
+    try:
+        price_check = data.verify_price(c["symbol"], a["price"], a["as_of"])
+    except Exception:
+        pass
     hist = a["confidence"]["history"]
     s = a["score"]
     conv = a["confidence"]["score"]
@@ -66,9 +84,11 @@ def lookup(query: str, settings: dict | None = None, pf: dict | None = None) -> 
         exp = (f"In similar past setups (n={hist['n']:,}), the stock was higher after {hist['horizon_days']} trading days "
                f"{100 * hist['win_rate']:.0f}% of the time (all stocks: {100 * hist['base_rate']:.0f}%), average move {100 * hist['avg_return']:+.1f}%. "
                "That is a small edge, not a promise.")
-    if regime.get("bear") and s > 0:
+    if position:
+        verdict = f"You own this: {position['action']}"
+    if regime.get("bear") and s > 0 and not position:
         verdict += " (market is falling: use a smaller size)"
     return {"ok": True, "symbol": c["symbol"], "name": c["name"], "candidates": cands[1:4], "regime": regime,
-            "verdict": verdict, "analysis": a, "sizing": sizing, "expectation": exp,
+            "verdict": verdict, "analysis": a, "sizing": sizing, "position": position, "price_check": price_check, "expectation": exp,
             "fundamentals": fund, "news": news,
             "disclaimer": "Research aid, not investment advice. You can lose money."}
