@@ -153,6 +153,7 @@ def help_text() -> str:
         "<code>sold SYMBOL [QTY] [at PRICE]</code>: stop tracking it (example: <code>sold PVRINOX at 1750</code>)",
         "<code>positions</code>: what I am tracking and where your stop-loss should be",
         "<code>pool</code>: money saved for the next buy. <code>pool 3000</code> sets it. <code>daily 500</code> and <code>monthly 10000</code> change the plan",
+        "<code>hi</code> (or <code>today</code>, <code>send</code>): a fresh update right now, with live prices and a check that each idea is still worth buying",
         "<code>import</code>: load the newest Groww reports from your Downloads folder",
         "<code>guide</code>: the step-by-step Groww buying and stop-loss guide",
     ])

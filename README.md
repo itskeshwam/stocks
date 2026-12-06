@@ -28,7 +28,8 @@ The server only listens on `127.0.0.1`. To reach it from your iPhone/Android sec
 
 ## 4. Telegram alerts
 `setup.bat` walks you through creating a bot (@BotFather), checks the token with Telegram, and detects your chat ID automatically (or you can paste the numeric ID yourself). The token is shown as you paste it so you can see it went in; type `skip` to cancel. Re-run just this part any time with `python -m advisor telegram-setup`.
-* **Morning market scan** (works even when your PC is off): runs on GitHub Actions in your *private* repo at 9:20 AM IST on weekdays and sends the top 3 general ideas. Add two repo secrets: Settings → Secrets and variables → Actions → `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (the setup script prints the chat id). This job never sees your portfolio. Cost: about 75-105 of the ~2,000 free private-repo minutes per month; with no payment card on your GitHub account, usage is simply blocked at the limit and nothing is charged.
+* **Cloud morning message at 8:30 AM IST, Mon-Fri (works with your PC off):** a GitHub Actions job (`morning-briefing.yml`) sends the market mood, your portfolio and anything needing attention, and up to 3 affordable ideas. GitHub can start scheduled jobs a few minutes late. Add repo secrets: Settings → Secrets and variables → Actions → `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and optionally **`PORTFOLIO_DATA`** (double-click `export-portfolio.bat`, then paste the clipboard as the secret value; repeat after each Groww import). It holds holdings only (no name/PAN/phone), so **keep the repo Private**; the job never prints holdings in its log. Cost: roughly 70 of the ~2,000 free private-repo minutes a month.
+* **Message the bot "hi" (or `today`, `send`, `send today's`, `update`) at any time to get a fresh update with LIVE prices.** Because the morning message is built on the last close, each idea is re-checked against the live price: *"✅ still inside the buy zone"*, *"⚠️ already 3% above your limit: do not chase it, wait for X-Y or skip"* or *"below the zone, check the news first"*. If your PC and its listener are on you get the reply in about a minute. If the PC is off, `telegram-listener.yml` checks for your message every 15 minutes on weekdays (06:30-19:30 IST) and answers within roughly 15-25 minutes, with your portfolio if `PORTFOLIO_DATA` is set. It never touches other commands: `bought`, `sold`, `import` wait for the PC. Only your own chat is obeyed.
 * **One-click start:** double-click **`Stock Advisor - Start.vbs`** on your Desktop (made by `setup.bat`, or `python -m advisor launcher`). Like a keep-awake script it runs hidden: it starts the Telegram listener if needed and sends today's message unless it was already sent. Click it as often as you like, it never sends twice in a day. If you open your PC late (say 12 PM) you do not even need to click: Windows runs the missed 9:20 task as soon as the PC is on, and the listener starts at login.
 * **Morning plan** (your PC, 9:20 AM IST on market days; change with `python -m advisor schedule --time 09:20`): sell alerts for your Groww holdings, a review of the stocks you told the bot you bought, your **pool**, today's **3 ideas** and, when the pool is big enough, **one guided buy**. Each idea carries a limit price, the stop-loss (GTT trigger) and a target, all on the NSE ₹0.05 price grid. Ideas you can buy now come before ones that need a dip, and each is tagged "new today" or "on the list for N days".
 * **The pool** (default ₹500 per market day, ₹10,000 a month cap; change with `daily 500` / `monthly 10000` in the chat): money saved for one proper purchase. Groww charges about ₹24 on every *sell* plus brokerage, so a ₹500 buy loses ~7% to fees before the price moves, while ₹3,000+ keeps them near 1.5%. The bot tells you exactly what it is waiting for ("2 shares of X ≈ ₹3,400, about 1 more market day") and, on a buy day, sends the full Groww steps: **Stocks → search → Buy → Delivery → Limit price → confirm**, then the stop-loss as a **GTT Order** (top-right icon on the Sell screen) once the shares show in Holdings. Labels come from Groww's own help pages (checked 2026-11-29) and may change: the message says so.
@@ -36,7 +37,15 @@ The server only listens on `127.0.0.1`. To reach it from your iPhone/Android sec
 * **Nothing is sent on weekends or NSE market holidays** (detected from live Nifty data after the 9:15 open). Prices in the morning message are the last completed close, so check the live price is inside the entry zone before buying. Force a send with `--force`; preview without sending with `python -m advisor alerts --force --dry-run`.
 * **Dashboard budget** (`python -m advisor budget 50000`) still sizes the dashboard's idea cards; the Telegram plan uses the pool.
 
-## 5. Security model
+## 5. Where the prices come from (and how they are checked)
+| Data | Source | Check |
+|---|---|---|
+| Stock prices | Yahoo Finance daily bars | Compared with **NSE's official end-of-day file**: in an audit of 198 random Nifty 500 stocks the closes matched NSE exactly in 198/198 cases. A mismatch above 0.3% is flagged in red. |
+| Mutual fund NAV | AMFI via mfapi.in | NAVs are published once a day in the evening; the NAV date is shown. |
+| Freshness | The cache is refreshed after every 3:45 PM close so a mid-session price is never shown as the final close. Live checks use Yahoo's live quote (delayed up to ~15 min). |  |
+"Today" (one-day change) and "Total P&L" (since you bought) are different numbers: a stock can be red today and green overall. Both are shown, and on the Check-stock tab you can enter your buy price to see your own profit/loss and exit level.
+
+## 6. Security model
 | Layer | What it does |
 |---|---|
 | Network | Listens on localhost only. Phone access via Tailscale (WireGuard, end-to-end encrypted, HTTPS). No port is opened to the internet. |
@@ -49,7 +58,7 @@ The server only listens on `127.0.0.1`. To reach it from your iPhone/Android sec
 
 GitHub Pages is *not* used: private Pages needs paid GitHub Enterprise, and a public Pages site would expose your data.
 
-## 6. How good is it? (honest)
+## 7. How good is it? (honest)
 The engine was back-tested on 499 Nifty 500 stocks over ~6 years. Using a strict train (≤2022) / validation (2023) / test (2024+) split, only a few signals held up: **12-month momentum, closeness to the 52-week high, trend and relative strength**. RSI, MACD, Bollinger and volume showed no stable edge, so they are shown as context but **not scored**.
 * Top-signal stocks (score ≥ 45) were higher after 20 trading days **~53% of the time vs ~51% for all stocks** in the 2024+ test period (avg +1.8% vs +1.2%). That is a small tilt.
 * Simulated trades with stops and costs earned about **+0.5% per trade** out of sample.
@@ -59,14 +68,14 @@ The engine was back-tested on 499 Nifty 500 stocks over ~6 years. Using a strict
 
 Re-run the study any time: `.venv\Scripts\python -m advisor backtest`.
 
-## 7. Commands
+## 8. Commands
 ```
-python -m advisor setup | serve [--port N] [--no-browser] | scan [--notify] | alerts [--no-ideas] [--force] [--dry-run] | remind [--force] [--dry-run] | listen | start | launcher | import-latest | schedule [--time HH:MM | --remove] | budget [amount] | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
+python -m advisor setup | briefing [--live] | export-portfolio | serve [--port N] [--no-browser] | scan [--notify] | alerts [--no-ideas] [--force] [--dry-run] | remind [--force] [--dry-run] | listen | start | launcher | import-latest | schedule [--time HH:MM | --remove] | budget [amount] | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
 python -m pytest        # 163 tests (needs: pip install -r requirements-dev.txt)
 ```
 Troubleshooting: scheduled-alert errors are written to `%LOCALAPPDATA%\StockAdvisor\alerts.log`; a failed package install is saved to `setup.log`.
 ```text
 ```
 
-## 8. Tax notes (approximate, verify with a professional)
+## 9. Tax notes (approximate, verify with a professional)
 Equity: short-term (<12 months) 20%, long-term 12.5% above ₹1.25 lakh/yr. Gold/silver fund-of-funds: gains taxed at slab rate if held <24 months. Capital losses offset capital gains and carry forward 8 years if you file on time.

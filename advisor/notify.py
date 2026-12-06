@@ -323,8 +323,9 @@ def _pick_line(b: dict, n: int, tag: str = "") -> str:
         buy = f"wait for a dip to {lo}-{hi} (last close {close})"
     else:
         buy = f"buy around {close} (pay no more than {hi})"
+    live = (b.get("live") or {}).get("text")
     return (f"{n}. <b>{esc(b['symbol'])}</b> - {buy} · target {_px(p.get('target_1'), up=False)} · "
-            f"stop-loss {_px(p.get('stop_loss'), up=False)}{tag}")
+            f"stop-loss {_px(p.get('stop_loss'), up=False)}{tag}" + (f"\n    {esc(live)}" if live else ""))
 
 
 def _new_tag(symbol: str, first_seen: dict | None, today: date) -> str:

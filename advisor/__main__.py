@@ -559,7 +559,7 @@ def cmd_alerts(a):
             act = v.get("action", "")
             bad = act.startswith(("SELL", "EXIT")) or (act.startswith("TRIM") and v.get("urgency") != "low")
             new_state[key] = act if bad else ""
-            if bad and state.get(key) != act:
+            if bad and (getattr(a, "all_alerts", False) or state.get(key) != act):
                 alerts.append({"name": it["name"], "level": v.get("urgency", "medium"), "text": f"{act}. {_short((v.get('why') or [''])[0], 90)}"})
     parts = []
     if alerts:
@@ -581,6 +581,11 @@ def cmd_alerts(a):
     state_pool, _ = pool.accrue(cfg, today, persist=not a.dry_run)
     if scan and scan.get("buys") and not a.no_ideas:
         plan = pool.plan_today(scan, state_pool, cfg, held | {p["symbol"] for p in tracked})
+        try:
+            from . import live
+            live.annotate(plan["ideas"])      # the message is built on the last close: say if the price has already run up
+        except Exception:
+            pass
         shown = [b["symbol"] for b in plan["ideas"]]
         parts.append(notify.format_plan(plan, scan, today, _first_seen(seen_p, today)))
     note = guide.stale_note(pf if has_pf else None, today)
@@ -589,6 +594,8 @@ def cmd_alerts(a):
     if not parts:
         if not a.dry_run:
             vault.write_json(state_p, new_state)
+        if getattr(a, "on_demand", False) and not a.dry_run:
+            notify.send("✅ Nothing needs your attention right now: no sell alerts, no tracked stocks to review and no strong ideas today.")
         print("Nothing to send today.")
         return 0
     msg = "\n\n".join(parts)
@@ -752,6 +759,18 @@ def cmd_import_latest(a):
     return 0 if res["imported"] and not res["errors"] else 1
 
 
+def cmd_briefing(a):
+    from . import briefing
+    return briefing.run(ci=a.ci, live=a.live)
+
+
+def cmd_export(a):
+    from . import briefing
+    print(briefing.export_for_github())
+    print("This string contains your holdings (no name/PAN/phone). Keep the GitHub repo PRIVATE.")
+    return 0
+
+
 def cmd_analyze(a):
     from . import lookup
     r = lookup.lookup(a.symbol)
@@ -853,6 +872,11 @@ def main(argv=None):
     s = sub.add_parser("budget", help="show or set the extra cash you can invest (INR)")
     s.add_argument("amount", nargs="?", type=float)
     s.set_defaults(fn=cmd_budget)
+    s = sub.add_parser("briefing", help="cloud morning/on-demand message (market, your portfolio from PORTFOLIO_DATA, live-checked ideas)")
+    s.add_argument("--ci", action="store_true", help="running on GitHub: read the portfolio only from the PORTFOLIO_DATA secret")
+    s.add_argument("--live", action="store_true", help="on-demand update with live prices")
+    s.set_defaults(fn=cmd_briefing)
+    sub.add_parser("export-portfolio", help="copy your holdings (no name/PAN/phone) as the GitHub secret PORTFOLIO_DATA").set_defaults(fn=cmd_export)
     s = sub.add_parser("analyze")
     s.add_argument("symbol")
     s.set_defaults(fn=cmd_analyze)

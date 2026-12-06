@@ -2,15 +2,20 @@ name: Morning briefing
 
 on:
   schedule:
-    - cron: "30 3 * * 1-5"    # 03:30 UTC = 09:00 AM IST, Monday-Friday
-  workflow_dispatch: {}        # lets you press "Run workflow" to test it
+    - cron: "0 3 * * 1-5"      # 03:00 UTC = 08:30 AM IST, Monday-Friday (before the 9:15 open)
+  workflow_dispatch:
+    inputs:
+      live:
+        description: "Send a live update (use to test it any time)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: morning-briefing
-  cancel-in-progress: true
+  group: briefing
+  cancel-in-progress: false
 
 jobs:
   briefing:
@@ -25,10 +30,11 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Scan the market, review your portfolio, send Telegram message
+      - name: Scan the market, review your portfolio, send the Telegram message
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          PORTFOLIO_DATA: ${{ secrets.PORTFOLIO_DATA }}   # optional; created by: python -m advisor export-portfolio
+          PORTFOLIO_DATA: ${{ secrets.PORTFOLIO_DATA }}     # optional: made by export-portfolio.bat
           STOCK_ADVISOR_HOME: ${{ runner.temp }}/stock_advisor
-        run: python -m advisor briefing --ci
+          LIVE: ${{ inputs.live && '--live' || '' }}
+        run: python -m advisor briefing --ci $LIVE

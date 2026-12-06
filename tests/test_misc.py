@@ -129,6 +129,16 @@ def test_lookup_verdict_matches_conviction(monkeypatch):
     assert lookup.lookup("ZZZ")["ok"] is False
 
 
+def _scan(buys=()):
+    return {"regime": {"label": "Mixed", "nifty": 25000, "vs_200dma_pct": 2}, "buys": list(buys)}
+
+
+def _idea(sym, price, zone=None):
+    z = zone or [price * .98, price * 1.0]
+    return {"symbol": sym, "as_of": "2026-12-04", "confidence": {"score": 55}, "reasons": {"positives": ["x"]},
+            "plan": {"price": price, "entry_zone": z, "stop_loss": price * .9, "target_1": price * 1.2, "risk_per_share": price * .1, "entry_note": "ok"}}
+
+
 def test_briefing_roundtrip_and_message(monkeypatch):
     from advisor import briefing, portfolio as pfm
     from tests import fixtures as fx
@@ -141,32 +151,61 @@ def test_briefing_roundtrip_and_message(monkeypatch):
     blob = json.dumps(back)
     for secret in fx.FAKE.values():
         assert secret not in blob
-    res = {"totals": {"value": 5000, "pnl": -300, "day_pnl": -40}, "regime": {"label": "Mixed", "nifty": 1, "vs_200dma_pct": 2},
+    res = {"totals": {"value": 5000, "pnl": -300, "day_pnl": -40}, "regime": {"label": "Mixed"},
            "stocks": [{"name": "Eng <India>", "value": 3000, "day_change_pct": -3.7, "pnl_pct": -2.0, "verdict": {"action": "HOLD (in loss, trend intact)"}, "price_check": {"status": "mismatch"}}],
            "actions": [{"priority": 1, "text": "Sell <x>"}, {"priority": 4, "text": "ignored cleanup"}]}
     from datetime import datetime
-    msg = briefing.build_message({"regime": res["regime"], "buys": []}, res, datetime(2026, 12, 7, 9, 0))
-    assert "Good morning - Mon 07 Dec" in msg and "-3.7% on the day" in msg and "Eng &lt;India&gt;" in msg and "Sell &lt;x&gt;" in msg
-    assert "ignored cleanup" not in msg and "Price check failed" in msg and "not advice" in msg.lower()
-    quiet = briefing.build_message(None, {**res, "actions": [], "stocks": []})
+    now = datetime(2026, 12, 7, 8, 30, tzinfo=data.IST)
+    msg = briefing.build_message(_scan(), res, now)
+    assert "Good morning - Mon 7 Dec" in msg and "-3.7% on the day" in msg and "Eng &lt;India&gt;" in msg and "Sell &lt;x&gt;" in msg
+    assert "ignored cleanup" not in msg and "Price check failed" in msg and "not advice" in msg.lower() and "reply <code>hi</code>" in msg
+    quiet = briefing.build_message(None, {**res, "actions": [], "stocks": []}, now)
     assert "No action needed" in quiet
+
+
+def test_briefing_skips_unaffordable_ideas():
+    from advisor import briefing
+    res = {"totals": {"value": 35000, "pnl": 0, "day_pnl": 0}, "regime": {}, "stocks": [], "actions": []}
+    msg = briefing.build_message(_scan([_idea("BIGPRICE", 27000), _idea("OKPRICE", 800)]), res)
+    assert "OKPRICE" in msg and "BIGPRICE" not in msg
+
+
+def test_live_briefing_flags_ideas_that_ran_up(monkeypatch):
+    from advisor import briefing, live
+    from datetime import datetime
+    monkeypatch.setattr(live, "live_price", lambda sym: {"RAN": 1080.0, "FINE": 995.0}[sym])
+    msg = briefing.build_message(_scan([_idea("RAN", 1000, [980, 1000]), _idea("FINE", 1000, [980, 1000])]), None,
+                                 datetime(2026, 12, 7, 12, 40, tzinfo=data.IST), live=True)
+    assert "Update - Mon 7 Dec, 12:40 PM" in msg and "do not chase" in msg and "still inside the buy zone" in msg
 
 
 def test_briefing_run_sends_and_logs_nothing_sensitive(monkeypatch):
     from advisor import briefing, portfolio as pfm
+    from datetime import datetime
     from tests import fixtures as fx
     pf = pfm.import_files([(k, fn()) for k, fn in fx.ALL.items()])["portfolio"]
     monkeypatch.setenv("PORTFOLIO_DATA", briefing.encode_portfolio(pf))
+    monkeypatch.setattr(briefing.market, "now_ist", lambda: datetime(2026, 12, 7, 8, 30, tzinfo=data.IST))
     sent, logs = [], []
-    monkeypatch.setattr(briefing.scanner, "run_scan", lambda *a, **k: {"regime": {"label": "Bullish", "nifty": 1, "vs_200dma_pct": 1}, "buys": []})
+    monkeypatch.setattr(briefing.scanner, "run_scan", lambda *a, **k: _scan())
     monkeypatch.setattr(briefing.analysis, "analyze_portfolio", lambda *a, **k: {"totals": {"value": 1234, "pnl": 5, "day_pnl": 1}, "regime": {}, "stocks": [], "actions": []})
     monkeypatch.setattr(briefing.notify, "send", lambda m, *a, **k: sent.append(m) or True)
     assert briefing.run(ci=True, log=logs.append) == 0
     assert "1,234" in sent[0] and all("1,234" not in l and "ALPHA" not in l for l in logs)
-    # failure path still tells the user
     monkeypatch.setattr(briefing.scanner, "run_scan", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     sent.clear()
     assert briefing.run(ci=True, log=logs.append) == 1 and "failed" in sent[0].lower() and "boom" not in sent[0]
+
+
+def test_briefing_not_sent_on_weekend_unless_live(monkeypatch):
+    from advisor import briefing
+    from datetime import datetime
+    monkeypatch.setattr(briefing.market, "now_ist", lambda: datetime(2026, 12, 6, 8, 30, tzinfo=data.IST))   # a Sunday
+    sent = []
+    monkeypatch.setattr(briefing.notify, "send", lambda m, *a, **k: sent.append(m) or True)
+    monkeypatch.setattr(briefing.scanner, "run_scan", lambda *a, **k: _scan())
+    assert briefing.run(ci=True, log=lambda *_: None) == 0 and not sent
+    assert briefing.run(ci=True, live=True, log=lambda *_: None) == 0 and sent       # "hi" on a Sunday still answers
 
 
 def test_price_cache_never_serves_partial_day_after_close(tmp_path):
@@ -209,11 +248,3 @@ from datetime import datetime as _dt
 
 def datetime_(*a):
     return _dt(*a, tzinfo=data.IST)
-
-
-def test_briefing_skips_unaffordable_ideas():
-    from advisor import briefing
-    mk = lambda sym, price: {"symbol": sym, "confidence": {"score": 55}, "plan": {"price": price, "stop_loss": price * .9, "target_1": price * 1.2}}
-    res = {"totals": {"value": 35000, "pnl": 0, "day_pnl": 0}, "regime": {}, "stocks": [], "actions": []}
-    msg = briefing.build_message({"regime": {}, "buys": [mk("BIGPRICE", 27000), mk("OKPRICE", 800)]}, res)
-    assert "OKPRICE" in msg and "BIGPRICE" not in msg

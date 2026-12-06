@@ -1,0 +1,156 @@
+import json
+import time
+from pathlib import Path
+import pytest
+from advisor import chatbot, cloudpoll, intents, live, notify
+
+
+@pytest.mark.parametrize("text", ["hi", "Hi", "HELLO", "send", "send today", "Send today's", "send todays", "/today", "today", "update", "now", "plan", "refresh", "Hey!"])
+def test_send_intents_accepted(text):
+    assert intents.is_send_intent(text)
+
+
+@pytest.mark.parametrize("text", ["bought PVRINOX 2 at 1679", "sold PVRINOX", "pool 3000", "import", "help", "/start", "", "x" * 50, "hi there how are you doing today my friend",
+                                  "guide", "positions", "daily 500"])
+def test_other_messages_never_trigger_an_update(text):
+    assert not intents.is_send_intent(text)
+
+
+def test_start_command_still_shows_help_not_an_update(monkeypatch):
+    called = []
+    monkeypatch.setattr(chatbot, "_do_update", lambda: called.append(1) or "")
+    assert "What you can tell me" in chatbot.handle("/start")
+    assert not called
+    chatbot.handle("hi")
+    assert called
+
+
+# ---------------------------------------------------------------- live check
+ZONE = (980.0, 1000.0)
+
+
+def test_live_classify():
+    assert live.classify(1000, ZONE, 1000.02)["status"] == "same"
+    r = live.classify(1000, ZONE, 1080)
+    assert r["status"] == "ran_up" and "do not chase" in r["text"] and "8.0% above your limit" in r["text"]
+    assert live.classify(1000, ZONE, 1003)["status"] == "in_zone"      # within 0.5% above the top of the zone still fine
+    assert live.classify(1000, ZONE, 985)["status"] == "in_zone"
+    d = live.classify(1000, ZONE, 940)
+    assert d["status"] == "dipped" and "news" in d["text"]
+
+
+def test_annotate_is_safe():
+    ideas = [{"symbol": "A", "plan": {"price": 100, "entry_zone": [98, 100]}}, {"symbol": "B", "plan": {}}, {"symbol": "C", "plan": {"price": 50, "entry_zone": [49, 50]}}]
+    n = live.annotate(ideas, price_fn=lambda s: {"A": 110.0, "C": None}.get(s))
+    assert n == 1 and ideas[0]["live"]["status"] == "ran_up" and "live" not in ideas[1] and "live" not in ideas[2]
+    assert live.annotate(ideas, price_fn=lambda s: 1 / 0) == 0          # a failing data source never breaks the message
+
+
+def test_pick_line_shows_live_note():
+    b = {"symbol": "RAN", "plan": {"price": 1000, "entry_zone": [980, 1000], "stop_loss": 900, "target_1": 1200, "entry_note": "ok"},
+         "live": live.classify(1000, ZONE, 1080)}
+    line = notify._pick_line(b, 1)
+    assert "RAN" in line and "do not chase" in line
+    b.pop("live")
+    assert "NOW" not in notify._pick_line(b, 1)
+
+
+# ---------------------------------------------------------------- cloud poller
+CHAT, NOW = "42", 1_800_000_000.0
+
+
+def _upd(uid, text, chat=CHAT, age=60):
+    return {"update_id": uid, "message": {"chat": {"id": int(chat)}, "text": text, "date": NOW - age}}
+
+
+def _fake(updates, log):
+    def call(token, method, params=None, post=False):
+        log.append((method, params))
+        return {"ok": True, "result": updates} if method == "getUpdates" else {"ok": True}
+    return call
+
+
+def test_poll_triggers_once_per_hi(tmp_path):
+    st, log = tmp_path / "s.json", []
+    r = cloudpoll.check("T", CHAT, st, NOW, _fake([_upd(10, "hi")], log))
+    assert r["run"] and any(m == "sendMessage" and "Got it" in p["text"] for m, p in log)
+    log.clear()
+    r2 = cloudpoll.check("T", CHAT, st, NOW + 900, _fake([_upd(10, "hi")], log))       # next poll sees the same message
+    assert not r2["run"] and not any(m == "sendMessage" for m, _ in log)
+    r3 = cloudpoll.check("T", CHAT, st, NOW + 1800, _fake([_upd(10, "hi"), _upd(11, "send today")], log))
+    assert r3["run"]
+
+
+def test_poll_ignores_strangers_old_and_other_commands(tmp_path):
+    ups = [_upd(1, "hi", chat="999"), _upd(2, "hi", age=3 * 3600), _upd(3, "bought PVRINOX 2 at 1679"), _upd(4, "pool 3000")]
+    r = cloudpoll.check("T", CHAT, tmp_path / "s.json", NOW, _fake(ups, []))
+    assert not r["run"]
+
+
+def test_poll_never_acknowledges_updates_so_pc_commands_stay_queued(tmp_path):
+    log = []
+    cloudpoll.check("T", CHAT, tmp_path / "s.json", NOW, _fake([_upd(5, "bought X 1 at 10")], log))
+    getu = [p for m, p in log if m == "getUpdates"]
+    assert getu and all(p["offset"] < 0 for p in getu), "a positive offset would delete the PC's pending commands"
+
+
+def test_poll_survives_telegram_errors_and_missing_state(tmp_path):
+    r = cloudpoll.check("T", CHAT, tmp_path / "s.json", NOW, lambda *a, **k: None)
+    assert r == {"run": False, "seen": 0, "error": True}
+    (tmp_path / "bad.json").write_text("{not json")
+    assert cloudpoll.check("T", CHAT, tmp_path / "bad.json", NOW, _fake([_upd(1, "hi")], []))["run"]
+
+
+def test_poll_main_writes_github_output(tmp_path, monkeypatch):
+    out = tmp_path / "out.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out)); monkeypatch.setenv("POLL_STATE", str(tmp_path / "s.json"))
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", " tok\n"); monkeypatch.setenv("TELEGRAM_CHAT_ID", CHAT)
+    monkeypatch.setattr(cloudpoll, "_call", _fake([_upd(1, "hi")], []))
+    monkeypatch.setattr(cloudpoll.time, "time", lambda: NOW)
+    assert cloudpoll.main() == 0 and "run=true" in out.read_text()
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN")
+    assert cloudpoll.main() == 0 and "run=false" in out.read_text()
+
+
+def test_poller_imports_only_stdlib():
+    import ast
+    stdlib = {"__future__", "json", "os", "sys", "time", "urllib", "pathlib"}
+    for f in ("advisor/cloudpoll.py", "advisor/intents.py"):
+        tree = ast.parse(Path(f).read_text())
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                assert all(a.name.split(".")[0] in stdlib | {"re"} for a in n.names), f
+            if isinstance(n, ast.ImportFrom) and n.level == 0:
+                assert n.module.split(".")[0] in stdlib | {"re"}, f
+    assert "import" not in Path("advisor/__init__.py").read_text().replace('"""', "").replace("Local Stock Advisor", "")
+
+
+# ---------------------------------------------------------------- PC listener
+def test_pc_listener_runs_update_and_sends_no_extra_reply(monkeypatch):
+    import argparse
+    sent, calls = [], []
+    monkeypatch.setattr(notify, "send", lambda m, *a, **k: sent.append(m) or True)
+    from advisor import __main__ as cli
+    monkeypatch.setattr(cli, "cmd_alerts", lambda ns: calls.append(ns) or 0)
+    nxt = chatbot.process_updates([{"update_id": 7, "message": {"chat": {"id": 42}, "text": "hi", "date": time.time()}}], "42")
+    assert nxt == 8 and len(calls) == 1
+    ns = calls[0]
+    assert ns.force and ns.all_alerts and ns.on_demand and not ns.dry_run
+    assert len(sent) == 1 and "On it" in sent[0]          # only the acknowledgement; the update itself is sent by cmd_alerts
+
+
+def test_pc_listener_skips_stale_hi_already_answered_by_cloud(monkeypatch):
+    sent, calls = [], []
+    monkeypatch.setattr(notify, "send", lambda m, *a, **k: sent.append(m) or True)
+    monkeypatch.setattr(chatbot, "_do_update", lambda: calls.append(1) or "")
+    chatbot.process_updates([{"update_id": 1, "message": {"chat": {"id": 42}, "text": "hi", "date": time.time() - 3 * 3600}},
+                             {"update_id": 2, "message": {"chat": {"id": 42}, "text": "pool", "date": time.time() - 3 * 3600}}], "42")
+    assert not calls, "an old 'hi' must not trigger a second update"
+    assert any("Pool" in m for m in sent), "but other old commands are still answered"
+
+
+def test_pc_listener_ignores_strangers(monkeypatch):
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda m, *a, **k: sent.append(m) or True)
+    chatbot.process_updates([{"update_id": 1, "message": {"chat": {"id": 999}, "text": "hi", "date": time.time()}}], "42")
+    assert not sent

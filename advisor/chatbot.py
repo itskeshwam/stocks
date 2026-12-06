@@ -11,7 +11,7 @@ from pathlib import Path
 
 import requests
 
-from . import data, guide, market, notify, pool, portfolio, scanner, tracker, vault
+from . import data, guide, intents, market, notify, pool, portfolio, scanner, tracker, vault
 from .config import data_dir
 from .notify import esc
 
@@ -68,6 +68,8 @@ def handle(text: str, today: date | None = None) -> str:
         t = f"{first.split('@')[0]} {rest}".strip()
     t = _normalise(t)
     low = t.lower().lstrip("/").strip()
+    if intents.is_send_intent(t):
+        return _do_update()
     if low in ("start", "help", "?", "commands"):
         return guide.help_text()
     if low in ("guide", "steps", "howto", "how to"):
@@ -86,6 +88,21 @@ def handle(text: str, today: date | None = None) -> str:
     if m:
         return _do_sold(m)
     return "I did not understand that. Try <code>bought PVRINOX 2 at 1679</code>, <code>pool</code> or <code>help</code>."
+
+
+STALE_SEND_SECONDS = 30 * 60   # an old "hi" (e.g. already answered by the cloud job while the PC was off) is not re-answered
+
+
+def _do_update() -> str:
+    """'hi' / 'send today': the full morning message, right now, with live prices. It sends itself; nothing more to reply."""
+    notify.send("⏳ On it: live prices and your holdings. About 1-3 minutes.")
+    import argparse
+    from . import __main__ as cli      # imported late: __main__ imports this module
+    try:
+        cli.cmd_alerts(argparse.Namespace(force=True, dry_run=False, no_ideas=False, all_alerts=True, on_demand=True))
+    except Exception as e:
+        return f"Sorry, the update failed ({esc(type(e).__name__)}). Please try again in a minute."
+    return ""
 
 
 def _do_money(what: str, num: str | None, today: date) -> str:
@@ -221,11 +238,14 @@ def process_updates(updates: list[dict], chat_id: str, today: date | None = None
         msg = u.get("message") or {}
         if str(msg.get("chat", {}).get("id")) != str(chat_id) or not msg.get("text"):
             continue
+        if intents.is_send_intent(msg["text"]) and time.time() - float(msg.get("date") or time.time()) > STALE_SEND_SECONDS:
+            continue
         try:
             reply = handle(msg["text"], today)
         except Exception as e:  # never let one bad message stop the listener
             reply = f"Sorry, something went wrong ({esc(type(e).__name__)}). Please try again."
-        notify.send(reply)
+        if reply:
+            notify.send(reply)
     return nxt
 
 

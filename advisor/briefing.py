@@ -11,7 +11,7 @@ import subprocess
 import zlib
 from datetime import datetime
 
-from . import analysis, data, notify, portfolio, scanner
+from . import analysis, data, market, notify, portfolio, scanner, signals
 from .config import DEFAULT_SETTINGS, data_dir
 
 SECRET_LIMIT = 45_000  # GitHub secrets max 48 KB
@@ -53,14 +53,17 @@ def _sgn(x: float) -> str:
     return ("+" if x >= 0 else "-") + _inr(x)
 
 
-def build_message(scan: dict | None, res: dict | None, now: datetime | None = None) -> str:
+def build_message(scan: dict | None, res: dict | None, now: datetime | None = None, live: bool = False) -> str:
+    """The cloud message. Same one-line-per-idea layout as the PC message; ideas carry a live price check when live=True."""
     esc = notify.esc
-    now = now or data.now_ist()
-    L = [f"☀️ <b>Good morning - {now:%a %d %b}</b>"]
-    rg = (scan or {}).get("regime") or (res or {}).get("regime") or {}
-    if rg.get("known", True) and rg:
-        L.append(f"Market: <b>{esc(rg.get('label', '?'))}</b> (Nifty {esc(rg.get('nifty', '?'))}, {esc(rg.get('vs_200dma_pct', '?'))}% vs 200-day). "
-                 "Prices below are the last close; the market opens at 9:15.")
+    now = now or market.now_ist()
+    today = now.date()
+    if live:
+        L = [f"📲 <b>Update - {now:%a} {now.day} {now:%b}, {now:%I:%M %p}</b>", "Live prices (delayed up to ~15 min). Sell/avoid advice uses the last completed close."]
+    else:
+        L = [f"☀️ <b>Good morning - {now:%a} {now.day} {now:%b}</b>", "Prices below are the last close. The market opens at 9:15: check the live price before buying (reply <code>hi</code> any time for a live update)."]
+    if scan:
+        L.append(notify._market_short(scan, today))
     if res:
         t = res["totals"]
         L += ["", f"💼 <b>Your portfolio</b>: {_inr(t['value'])} (total P&amp;L {_sgn(t['pnl'])})"]
@@ -79,25 +82,32 @@ def build_message(scan: dict | None, res: dict | None, now: datetime | None = No
         stale = [i for i in res["stocks"] if (i.get("price_check") or {}).get("status") == "mismatch"]
         if stale:
             L.append("⚠️ Price check failed for: " + esc(", ".join(i["name"] for i in stale)) + " - verify on Groww.")
-    buys = (scan or {}).get("buys", [])
+    buys = signals.rank_for_today((scan or {}).get("buys", []))
     if res and res["totals"]["value"] > 0:  # skip ideas that make no sense for the size of the portfolio
         cap = max(1500.0, 0.25 * res["totals"]["value"])
         buys = [b for b in buys if b["plan"]["price"] <= cap]
+    buys = buys[:3]
+    if live:
+        from . import live as livemod
+        livemod.annotate(buys)
+    L.append("")
     if buys:
-        L += ["", "💡 <b>Top ideas</b> (modest statistical edge, always use the stop)"]
-        for b in buys[:3]:
-            p = b["plan"]
-            L.append(f"  <b>{esc(b['symbol'])}</b> conviction {b['confidence']['score']} | price {p['price']} | stop {p['stop_loss']} | target {p['target_1']}")
+        L.append("💡 <b>Top ideas</b> (modest statistical edge)")
+        L += [notify._pick_line(b, i) for i, b in enumerate(buys, 1)]
     elif scan:
-        L += ["", "No strong setups today within your budget. Doing nothing is a valid position."]
-    L += ["", "<i>Research aid, not advice.</i>"]
+        L.append("No strong ideas today within your budget. Doing nothing is a valid position.")
+    L += ["", *notify._note(), "Not advice. Always use the stop-loss."]
     return "\n".join(L)
 
 
 # ------------------------------------------------------------------ run
-def run(ci: bool = False, log=print) -> int:
+def run(ci: bool = False, live: bool = False, log=print) -> int:
     try:
-        scan = scanner.run_scan(None if ci else None)
+        now = market.now_ist()
+        if not live and now.weekday() >= 5:
+            log("Weekend: nothing sent.")
+            return 0
+        scan = scanner.run_scan(None)
         pf = None
         secret = os.environ.get("PORTFOLIO_DATA")
         if secret:
@@ -107,12 +117,12 @@ def run(ci: bool = False, log=print) -> int:
         res = None
         if pf and (pf.get("stocks") or pf.get("mfs")):
             res = analysis.analyze_portfolio(pf, DEFAULT_SETTINGS, scan, with_news=False)
-        msg = build_message(scan, res)
+        msg = build_message(scan, res, now, live=live)
         ok = notify.send(msg)
         log(f"Briefing {'sent' if ok else 'NOT sent'} ({len(msg)} chars, portfolio {'included' if res else 'not included'})")  # nothing sensitive
         return 0 if ok else 1
     except Exception as e:
-        notify.send(f"⚠️ Morning briefing failed ({type(e).__name__}). Data source may be down; I will try again tomorrow.")
+        notify.send(f"⚠️ The update failed ({type(e).__name__}). A data source may be down; try again in a few minutes.")
         log(f"Briefing failed: {type(e).__name__}")
         return 1
 

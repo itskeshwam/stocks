@@ -1,0 +1,55 @@
+name: Telegram listener (replies to "hi" when your PC is off)
+
+on:
+  schedule:
+    - cron: "*/15 1-13 * * 1-5"   # every 15 min, 06:30-19:30 IST on weekdays (GitHub may start it a few minutes late)
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-listener
+  cancel-in-progress: false
+
+jobs:
+  listen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore "last message handled"
+        uses: actions/cache/restore@v4
+        with:
+          path: poll_state.json
+          key: tg-state-none
+          restore-keys: tg-state-
+      - name: Did you ask for an update?
+        id: poll
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          POLL_STATE: poll_state.json
+        run: python3 -m advisor.cloudpoll
+      - name: Remember "last message handled"
+        uses: actions/cache/save@v4
+        with:
+          path: poll_state.json
+          key: tg-state-${{ github.run_id }}
+      - uses: actions/setup-python@v5
+        if: steps.poll.outputs.run == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - if: steps.poll.outputs.run == 'true'
+        run: pip install -r requirements.txt
+      - name: Send the live update
+        if: steps.poll.outputs.run == 'true'
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PORTFOLIO_DATA: ${{ secrets.PORTFOLIO_DATA }}
+          STOCK_ADVISOR_HOME: ${{ runner.temp }}/stock_advisor
+        run: python -m advisor briefing --ci --live
