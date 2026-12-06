@@ -36,5 +36,10 @@ if exist ".venv\Scripts\python.exe" (
   echo No .venv here yet: run setup.bat first.
 )
 echo.
-echo Done. Open Telegram and send your bot:  hi
+echo Checking everything now - read the lines below...
+echo.
+timeout /t 6 /nobreak >nul
+".venv\Scripts\python.exe" -m advisor doctor
+echo.
+echo If it says PROBLEM above, follow the arrow line. If the bot is not running, double-click bot.bat.
 pause

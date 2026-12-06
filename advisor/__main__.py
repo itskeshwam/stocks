@@ -679,9 +679,17 @@ def _spawn_listener() -> bool:
     pyw = Path(sys.executable).with_name("pythonw.exe")
     exe = pyw if pyw.exists() else Path(sys.executable)
     try:
+        from .config import data_dir
+        log_path = data_dir() / "listener.log"
+        try:
+            if log_path.exists() and log_path.stat().st_size > 200_000:
+                log_path.unlink()
+        except OSError:
+            pass
+        log = open(log_path, "ab")                        # whatever the hidden bot prints or crashes with ends up here
         flags = 0x00000008 | 0x00000200 | 0x08000000     # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
         subprocess.Popen([str(exe), "-m", "advisor", "listen"], cwd=str(ROOT), creationflags=flags, close_fds=True,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         return True
     except OSError:
         return False
@@ -774,6 +782,62 @@ def cmd_export(a):
     from . import briefing
     print(briefing.export_for_github())
     print("This string contains your holdings (no name/PAN/phone). Keep the GitHub repo PRIVATE.")
+    return 0
+
+
+def cmd_doctor(a):
+    """Plain-English check of the Telegram bot: what works, what does not, what to do."""
+    from . import chatbot, notify, portfolio
+    from .config import data_dir
+    problems = []
+
+    def ok(msg):
+        print(f"  OK       {msg}")
+
+    def bad(msg, fix):
+        print(f"  PROBLEM  {msg}")
+        print(f"           -> {fix}")
+        problems.append(msg)
+
+    print("Checking your Stock Advisor...\n")
+    token, chat = notify.get_credentials()
+    if not (token and chat):
+        bad("Telegram is not connected on this PC.", "double-click setup.bat and say Yes to the Telegram step (you need the bot token from @BotFather).")
+    else:
+        me, err = notify.get_me(token)
+        if me is None:
+            bad(f"Telegram rejected the bot: {err}", "run setup.bat again and paste the token from @BotFather.")
+        else:
+            ok(f"Telegram bot found: @{me.get('username', '?')}")
+            if notify.send("✅ Doctor test: sending works. If you see this on your phone, the bot can talk to you."):
+                ok("A test message was just sent: look at your phone now.")
+            else:
+                bad(f"Could not send a message ({notify.last_error}).", "check the chat id: run setup.bat and connect Telegram again.")
+    if chatbot.listener_alive():
+        ok("The bot is running on this PC and is listening for your messages.")
+    else:
+        bad("The bot is NOT running on this PC, so nobody answers when you send hi.",
+            "double-click bot.bat and leave that black window open (it shows any error). The hidden version log is in: " + str(data_dir() / "listener.log"))
+    if token and chat:
+        pend = chatbot._get_updates(token, None, 0)
+        if pend is None:
+            print("  NOTE     Telegram did not answer the 'waiting messages' check. Another program may be reading your bot (the bot on this PC, or the GitHub job). That is fine.")
+        else:
+            ok(f"{len(pend)} message(s) are waiting for the bot to read.")
+    log = data_dir() / "listener.log"
+    if log.exists() and log.stat().st_size:
+        tail = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-6:]
+        print("\n  Last lines the hidden bot wrote:")
+        for line in tail:
+            print("    " + line[:160])
+    pf = portfolio.load()
+    ok(f"Portfolio imported: {len(pf.get('stocks', []))} stocks, {len(pf.get('mfs', []))} funds.") if (pf.get("stocks") or pf.get("mfs")) else bad(
+        "No portfolio imported yet.", "open run.bat, Portfolio tab, choose your 5 Groww reports, Import.")
+    print()
+    if problems:
+        print(f"{len(problems)} thing(s) to fix: see the lines marked PROBLEM above.")
+        return 1
+    print("Everything looks good. Send your bot:  hi")
     return 0
 
 
@@ -886,6 +950,7 @@ def main(argv=None):
     s.add_argument("--live", action="store_true", help="on-demand update with live prices")
     s.set_defaults(fn=cmd_briefing)
     sub.add_parser("export-portfolio", help="copy your holdings (no name/PAN/phone) as the GitHub secret PORTFOLIO_DATA").set_defaults(fn=cmd_export)
+    sub.add_parser("doctor", help="check the Telegram bot and tell me what is wrong, in plain words").set_defaults(fn=cmd_doctor)
     s = sub.add_parser("analyze")
     s.add_argument("symbol")
     s.set_defaults(fn=cmd_analyze)

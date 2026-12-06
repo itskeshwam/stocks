@@ -227,3 +227,40 @@ def test_pc_only_commands_get_one_clear_note_from_the_cloud(tmp_path):
     assert not any(m == "sendMessage" for m, _ in log)
     # and the cloud still never acknowledges (deletes) the message: the PC bot must be able to run it later
     assert all(p["offset"] < 0 for m, p in log if m == "getUpdates")
+
+
+# ---------------------------------------------------------------- doctor
+def test_doctor_reports_each_problem_in_plain_words(monkeypatch, capsys):
+    from advisor import __main__ as cli, portfolio
+    monkeypatch.setattr(notify, "get_credentials", lambda: (None, None))
+    monkeypatch.setattr(chatbot, "listener_alive", lambda max_age_s=150: False)
+    rc = cli.cmd_doctor(None)
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "Telegram is not connected" in out and "setup.bat" in out
+    assert "bot is NOT running" in out and "bot.bat" in out
+    assert "No portfolio imported yet" in out
+
+
+def test_doctor_all_good(monkeypatch, capsys):
+    from advisor import __main__ as cli, portfolio
+    from tests import fixtures as fx
+    portfolio.import_files([(k, fn()) for k, fn in fx.ALL.items()])
+    monkeypatch.setattr(notify, "get_credentials", lambda: ("T", "42"))
+    monkeypatch.setattr(notify, "get_me", lambda t: ({"username": "my_bot"}, ""))
+    monkeypatch.setattr(notify, "send", lambda m, *a, **k: True)
+    monkeypatch.setattr(chatbot, "listener_alive", lambda max_age_s=150: True)
+    monkeypatch.setattr(chatbot, "_get_updates", lambda t, o, to: [])
+    assert cli.cmd_doctor(None) == 0
+    out = capsys.readouterr().out
+    assert "@my_bot" in out and "listening" in out and "Everything looks good" in out and "PROBLEM" not in out
+
+
+def test_doctor_bad_token_and_send_failure(monkeypatch, capsys):
+    from advisor import __main__ as cli
+    monkeypatch.setattr(notify, "get_credentials", lambda: ("T", "42"))
+    monkeypatch.setattr(notify, "get_me", lambda t: (None, "Telegram does not recognise that token."))
+    monkeypatch.setattr(chatbot, "listener_alive", lambda max_age_s=150: True)
+    monkeypatch.setattr(chatbot, "_get_updates", lambda t, o, to: None)
+    assert cli.cmd_doctor(None) == 1
+    assert "rejected the bot" in capsys.readouterr().out
