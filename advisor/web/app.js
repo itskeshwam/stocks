@@ -255,8 +255,9 @@ function uploadCard(summary) {
     msg.replaceChildren(h("span", { class: "spinner" }));
     try {
       const r = await api("/api/portfolio/upload", { method: "POST", body: fd });
+      state.importMsg = r;                      // kept on screen: the page re-renders after loading the new portfolio
       state.pf = null; await loadPortfolio();
-      msg.replaceChildren(...r.imported.map((i) => h("div", { class: "notice ok" }, `Imported ${i.type.replace("_", " ")} (${i.rows} rows)`)), ...r.errors.map((e) => h("div", { class: "notice err" }, `${e.file}: ${e.error}`)));
+      window.scrollTo(0, 0);
     } catch (e) { msg.replaceChildren(h("div", { class: "notice err" }, e.message)); }
   };
   return h("div", { class: "card" }, h("h2", {}, summary && summary.has_data ? "Update your data" : "Import your Groww data"),
@@ -265,13 +266,23 @@ function uploadCard(summary) {
     h("div", { class: "drop" }, input), h("p", {}, h("button", { onclick: go }, "Import")), msg);
 }
 
+function importBanner() {
+  const r = state.importMsg;
+  if (!r) return null;
+  return h("div", { class: "card" },
+    ...r.imported.map((i) => h("div", { class: "notice ok" }, `✓ Imported ${i.type.replaceAll("_", " ")} (${i.rows} rows)`)),
+    ...r.errors.map((e) => h("div", { class: "notice err" }, `${e.file}: ${e.error}`)),
+    r.imported.length ? h("p", { class: "small" }, "Done. Scroll down to see what to do with each holding.") : null,
+    h("button", { class: "sec", onclick: () => { state.importMsg = null; render(); } }, "OK"));
+}
+
 function viewPortfolio() {
   const P = state.pf;
   if (state.busy.pf) return [spin("Analysing your portfolio (fetching prices, trends, news)…")];
   if (!P) return [h("p", { class: "mute" }, "Loading…")];
-  if (!P.analysis) return [uploadCard(P.summary), disclaimer()];
+  if (!P.analysis) return [importBanner(), uploadCard(P.summary), disclaimer()];
   const A = P.analysis, al = A.allocation;
-  const out = [];
+  const out = [importBanner()];
   out.push(h("div", { class: "card" }, h("div", { class: "row sb" }, h("h2", {}, "Your portfolio"), h("span", { class: "mute small" }, "as of " + A.as_of)),
     h("div", { class: "big" }, inr(A.totals.value)),
     h("div", { class: A.totals.pnl >= 0 ? "up" : "down" }, `${sgn(A.totals.pnl, 0)} (${sgn(100 * A.totals.pnl / (A.totals.invested || 1))}%) since investing ${inr(A.totals.invested)}`),

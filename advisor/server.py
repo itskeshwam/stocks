@@ -57,7 +57,8 @@ async def hardening(request: Request, call_next):
         if request.headers.get(security.CSRF_HEADER) != security.CSRF_VALUE or not security.origin_ok(request.headers.get("origin"), host):
             return JSONResponse({"error": "Blocked (CSRF check)"}, status_code=403)
     if path.startswith("/api/") and path not in ("/api/login", "/api/health"):
-        if not guard.valid(request.cookies.get(COOKIE)):
+        local_ok = security.local_open() and security.is_local_request(request.client.host if request.client else None, request.headers)
+        if not local_ok and not guard.valid(request.cookies.get(COOKIE)):
             return JSONResponse({"error": "Not signed in"}, status_code=401, headers={"Cache-Control": "no-store"})
     resp = await call_next(request)
     for k, v in security.SECURITY_HEADERS.items():

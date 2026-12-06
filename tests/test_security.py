@@ -120,3 +120,46 @@ def test_session_expiry_and_prune():
     assert g.valid(tok)
     g.sessions[tok] = 0
     assert not g.valid(tok) and not g.valid(None) and not g.valid("garbage")
+
+
+# ---------------------------------------------------------------- "this PC only" mode
+@pytest.fixture
+def local_client(monkeypatch):
+    monkeypatch.setattr(server, "guard", security.Guard())
+    return lambda: TestClient(server.app, base_url="http://localhost", client=("127.0.0.1", 5000))
+
+
+def test_local_mode_off_by_default_still_requires_login(local_client):
+    assert local_client().get("/api/me").status_code == 401
+
+
+def test_local_mode_lets_this_pc_in_without_password(local_client):
+    security.set_local_open(True)
+    c = local_client()
+    assert c.get("/api/me").status_code == 200
+    assert c.get("/api/portfolio").status_code == 200
+    # state-changing calls still need the CSRF header
+    assert c.post("/api/portfolio/clear").status_code == 403
+    assert c.post("/api/portfolio/clear", headers=CSRF).status_code == 200
+    security.set_local_open(False)
+    assert local_client().get("/api/me").status_code == 401
+
+
+def test_local_mode_never_applies_to_other_devices_or_proxies(local_client):
+    security.set_local_open(True)
+    assert local_client().get("/api/me", headers={"X-Forwarded-For": "100.64.1.2"}).status_code == 401        # came through a proxy
+    assert local_client().get("/api/me", headers={"Tailscale-User-Login": "x@y"}).status_code == 401
+    assert local_client().get("/api/me", headers={"Host": "pc.tail123.ts.net"}).status_code == 401              # not the localhost address
+    assert local_client().get("/api/me", headers={"Host": "evil.com"}).status_code == 400                       # rebinding still blocked
+    other = TestClient(server.app, base_url="http://localhost", client=("192.168.1.50", 5000))                 # another device on the Wi-Fi
+    assert other.get("/api/me").status_code == 401
+
+
+def test_is_local_request_rules():
+    h = lambda **k: {key.replace("_", "-"): v for key, v in k.items()}
+    assert security.is_local_request("127.0.0.1", {"host": "localhost:8765"})
+    assert security.is_local_request("::1", {"host": "[::1]:8765"})
+    assert not security.is_local_request("10.0.0.2", {"host": "localhost"})
+    assert not security.is_local_request("127.0.0.1", {"host": "localhost", "x-real-ip": "1.2.3.4"})
+    assert not security.is_local_request("127.0.0.1", {"host": "example.com"})
+    assert not security.is_local_request(None, {"host": "localhost"})

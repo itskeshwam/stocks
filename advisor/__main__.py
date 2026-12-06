@@ -96,6 +96,17 @@ def _prompt_new_password() -> None:
         return
 
 
+def cmd_no_password(a):
+    from . import security
+    security.set_local_open(not a.off)
+    if a.off:
+        print("Password is required again.")
+    else:
+        print("No password needed when you open the dashboard on THIS computer (http://localhost:8765).")
+        print("Phone / network access still needs a password: set one with set-password if you ever use it.")
+    return 0
+
+
 def cmd_set_password(a):
     from . import security
     if security.password_is_set() and not _yes_no("A password is already set. Replace it?", default=False):
@@ -370,7 +381,7 @@ def cmd_serve(a):
             return 0
         print(f"Port {a.port} is used by another program. Close it, or run:  python -m advisor serve --port {a.port + 1}")
         return 1
-    if not security.password_is_set():
+    if not security.password_is_set() and not security.local_open():
         if not sys.stdin or not sys.stdin.isatty():
             print("No password set. Run setup.bat (or: python -m advisor set-password)")
             return 1
@@ -841,6 +852,9 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("setup", help="guided first-time setup").set_defaults(fn=cmd_setup)
     sub.add_parser("set-password").set_defaults(fn=cmd_set_password)
+    s = sub.add_parser("no-password", help="no login on this computer's own browser (phone/network access still needs a password)")
+    s.add_argument("--off", action="store_true", help="require the password again")
+    s.set_defaults(fn=cmd_no_password)
     s = sub.add_parser("serve")
     s.add_argument("--port", type=int, default=8765)
     s.add_argument("--no-browser", action="store_true")

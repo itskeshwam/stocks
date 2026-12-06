@@ -170,3 +170,38 @@ SECURITY_HEADERS = {
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
+
+
+# ---------------------------------------------------------------- "this PC only" mode (no login for the local browser)
+def _local_flag():
+    return data_dir() / "no_login.flag"
+
+
+def local_open() -> bool:
+    return _local_flag().exists()
+
+
+def set_local_open(on: bool) -> None:
+    f = _local_flag()
+    if on:
+        f.write_text("1")
+    elif f.exists():
+        f.unlink()
+
+
+_FORWARD_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip", "tailscale-user-login")
+
+
+def is_local_request(client_host: str | None, headers) -> bool:
+    """True only for a browser on THIS computer talking directly to localhost.
+
+    Anything that came through a proxy (Tailscale, a tunnel), from another device, or with a non-localhost Host header
+    is NOT local and still needs the password.
+    """
+    if client_host not in ("127.0.0.1", "::1"):
+        return False
+    if any(h in headers for h in _FORWARD_HEADERS):
+        return False
+    host = (headers.get("host") or "").strip().lower()
+    host = host[1:host.find("]")] if host.startswith("[") else host.split(":")[0]
+    return host in ("localhost", "127.0.0.1", "::1")
