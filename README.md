@@ -13,6 +13,8 @@ Research tool for Indian stocks and mutual funds. It scans the Nifty 500, scores
 
 **Every Saturday (2 minutes):** in Groww download the 5 reports (Profile → Reports), turn your PC on and send the bot **`import`**. It loads them from your Downloads folder and copies the cloud version to your clipboard; paste it into the secret `PORTFOLIO_DATA` when the bot's message tells you to (link included). You never have to open a website: the "dashboard" is optional.
 
+*(Forgot the dashboard password? Double-click `reset-password.bat`, press `y`, choose a new one.)*
+
 *(Optional dashboard: with the PC on, double-click `run.bat`; it opens http://localhost:8765, a private page that only works on that PC.)*
 
 ## 1. Install (Windows, once)

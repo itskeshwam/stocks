@@ -209,3 +209,21 @@ def test_listener_keeps_running_if_it_cannot_restart(monkeypatch, home):
     monkeypatch.setattr(chatbot, "poll_once", lambda timeout=0: polled.append(1) or 0)
     chatbot.listen(max_loops=3)
     assert len(polled) == 3 and chatbot.listener_alive()
+
+
+def test_pc_only_commands_get_one_clear_note_from_the_cloud(tmp_path):
+    st, log = tmp_path / "s.json", []
+    r = cloudpoll.check("T", CHAT, st, NOW, _fake([_upd(1, "import")], log))
+    assert not r["run"] and r["pc_note"]
+    notes = [p["text"] for m, p in log if m == "sendMessage"]
+    assert len(notes) == 1 and "only be done on your PC" in notes[0] and "hi" in notes[0]
+    log.clear()
+    cloudpoll.check("T", CHAT, st, NOW + 900, _fake([_upd(1, "import")], log))
+    assert not any(m == "sendMessage" for m, _ in log), "the same message is never answered twice"
+    assert intents.is_pc_command("bought PVRINOX 2 at 1679") and intents.is_pc_command("Import") and not intents.is_pc_command("hi") and not intents.is_pc_command("pool 3000")
+    # strangers and old messages get no note
+    log.clear()
+    cloudpoll.check("T", CHAT, tmp_path / "t.json", NOW, _fake([_upd(5, "import", chat="999"), _upd(6, "import", age=3 * 3600)], log))
+    assert not any(m == "sendMessage" for m, _ in log)
+    # and the cloud still never acknowledges (deletes) the message: the PC bot must be able to run it later
+    assert all(p["offset"] < 0 for m, p in log if m == "getUpdates")

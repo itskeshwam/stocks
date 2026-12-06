@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from .intents import is_send_intent
+from .intents import is_pc_command, is_send_intent
 
 API = "https://api.telegram.org"
 MAX_AGE_S = 2 * 3600       # ignore anything older than this: it is not a request for NOW
@@ -50,7 +50,7 @@ def check(token: str, chat_id: str, state_path: Path, now: float | None = None, 
     r = call(token, "getUpdates", {"timeout": 0, "offset": -10})
     if not r or not r.get("ok"):
         return {"run": False, "seen": 0, "error": True}
-    newest, run, seen = last, False, 0
+    newest, run, seen, pc_note = last, False, 0, False
     for u in r.get("result", []):
         uid = int(u.get("update_id", 0))
         if uid <= last:
@@ -64,13 +64,19 @@ def check(token: str, chat_id: str, state_path: Path, now: float | None = None, 
             continue
         if is_send_intent(m["text"]):
             run = True
+        elif is_pc_command(m["text"]):
+            pc_note = True
     try:
         state_path.write_text(json.dumps({"last_id": newest}))
     except OSError:
         pass
+    if pc_note and not run:
+        call(token, "sendMessage", {"chat_id": chat_id, "text": "📥 I got that, but it can only be done on your PC (it needs your Downloads folder and your records). "
+                                    "It waits here and runs by itself once your PC is on and the bot is running (messages are kept for 24 hours). "
+                                    "For an update right now, send: hi"}, post=True)
     if run:
         call(token, "sendMessage", {"chat_id": chat_id, "text": "⏳ Got it. Preparing your update with live prices: about 2-4 minutes."}, post=True)
-    return {"run": run, "seen": seen, "error": False}
+    return {"run": run, "seen": seen, "error": False, "pc_note": pc_note}
 
 
 def main() -> int:

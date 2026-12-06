@@ -35,3 +35,12 @@ def is_send_intent(text: str) -> bool:
     if len(words) > 6 or any(w.isdigit() for w in words) or words[0] in COMMAND_VERBS:
         return False
     return any(w in TRIGGER_WORDS for w in words)
+
+
+PC_COMMAND_WORDS = {"import", "bought", "buy", "sold", "sell"}
+
+
+def is_pc_command(text: str) -> bool:
+    """'import', 'bought X 2 at 10', 'sold X': things only your PC can do (it holds your Downloads folder and your records)."""
+    t = _norm(text)
+    return bool(t) and len(t) <= 60 and t.split()[0] in PC_COMMAND_WORDS
