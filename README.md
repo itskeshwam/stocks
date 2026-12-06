@@ -13,7 +13,7 @@ Research tool for Indian stocks and mutual funds. It scans the Nifty 500, scores
 
 **Every Saturday (2 minutes):** in Groww download the 5 reports (Profile → Reports), then EITHER double-click **`run.bat`** → *Portfolio* tab → *Choose files* → select the 5 reports → *Import*, OR just send the bot **`import`**. It loads them from your Downloads folder and copies the cloud version to your clipboard; paste it into the secret `PORTFOLIO_DATA` when the bot's message tells you to (link included). You never have to open a website: the "dashboard" is optional.
 
-*(The dashboard has **no password** on your own PC: `update.bat` turns that off. Phone/network access would still need one. To bring the password back: `.venv\Scripts\python -m advisor no-password --off`. Forgot an old password? Double-click `reset-password.bat`, press `y`, choose a new one.)*
+*(The dashboard has **no password** on your own PC (this is the default now: just copy the new files and restart `run.bat`). Phone/network access would still need one. To bring the password back: `.venv\Scripts\python -m advisor no-password --off`. Forgot an old password? Double-click `reset-password.bat`, press `y`, choose a new one.)*
 
 *(Optional dashboard: with the PC on, double-click `run.bat`; it opens http://localhost:8765, a private page that only works on that PC.)*
 

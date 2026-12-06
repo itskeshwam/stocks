@@ -129,8 +129,18 @@ def local_client(monkeypatch):
     return lambda: TestClient(server.app, base_url="http://localhost", client=("127.0.0.1", 5000))
 
 
-def test_local_mode_off_by_default_still_requires_login(local_client):
+def test_this_pc_needs_no_password_by_default(local_client):
+    c = local_client()
+    assert c.get("/api/me").status_code == 200 and c.get("/api/portfolio").status_code == 200
+    assert security.local_open()
+
+
+def test_require_login_switch_brings_the_password_back(local_client):
+    security.set_local_open(False)                     # python -m advisor no-password --off
+    assert not security.local_open()
     assert local_client().get("/api/me").status_code == 401
+    security.set_local_open(True)
+    assert local_client().get("/api/me").status_code == 200
 
 
 def test_local_mode_lets_this_pc_in_without_password(local_client):

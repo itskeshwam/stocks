@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 title Stock Advisor - update
 echo Updating Stock Advisor to the newest version from GitHub...
-echo (your portfolio and settings are stored elsewhere and are NOT touched)
+echo Your portfolio and settings are stored elsewhere and are NOT touched.
 echo.
 
 set "DONE="
@@ -28,8 +28,6 @@ if not defined DONE (
 if exist ".venv\Scripts\python.exe" (
   echo Checking packages...
   ".venv\Scripts\python.exe" -m pip install -r requirements.txt -q
-  echo Turning off the dashboard password for this PC (only this computer can open it)...
-  ".venv\Scripts\python.exe" -m advisor no-password >nul
   echo Restarting the Telegram bot with the new version...
   powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*advisor*listen*' -and $_.Name -like 'python*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
   del "%LOCALAPPDATA%\StockAdvisor\listener.beat" 2>nul

@@ -173,20 +173,22 @@ SECURITY_HEADERS = {
 
 
 # ---------------------------------------------------------------- "this PC only" mode (no login for the local browser)
-def _local_flag():
-    return data_dir() / "no_login.flag"
+def _require_flag():
+    return data_dir() / "require_login.flag"
 
 
 def local_open() -> bool:
-    return _local_flag().exists()
+    """True (the default): a browser on THIS computer needs no password. Create the flag file (no-password --off) to require one."""
+    return not _require_flag().exists()
 
 
 def set_local_open(on: bool) -> None:
-    f = _local_flag()
+    f = _require_flag()
     if on:
+        if f.exists():
+            f.unlink()
+    else:
         f.write_text("1")
-    elif f.exists():
-        f.unlink()
 
 
 _FORWARD_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip", "tailscale-user-login")

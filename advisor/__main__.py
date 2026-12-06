@@ -102,7 +102,7 @@ def cmd_no_password(a):
     if a.off:
         print("Password is required again.")
     else:
-        print("No password needed when you open the dashboard on THIS computer (http://localhost:8765).")
+        print("No password needed when you open the dashboard on THIS computer (http://localhost:8765). This is the normal setting.")
         print("Phone / network access still needs a password: set one with set-password if you ever use it.")
     return 0
 
@@ -324,12 +324,7 @@ def cmd_setup(a):
     from . import notify, security
     try:
         print("--- Step 1: dashboard password ---")
-        if security.password_is_set():
-            print("  A password is already set.")
-            if _yes_no("  Change it?", default=False):
-                _prompt_new_password()
-        else:
-            _prompt_new_password()
+        print("  Not needed: the dashboard only opens on this PC. (To require one anyway: set-password, then no-password --off.)")
 
         print("\n--- Step 2: Telegram alerts (optional) ---")
         if notify.configured():
