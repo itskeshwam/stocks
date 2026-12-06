@@ -5,14 +5,19 @@ Research tool for Indian stocks and mutual funds. It scans the Nifty 500, scores
 > **Not investment advice. No tool can guarantee profit.** See "How good is it?" below.
 
 ## 1. Install (Windows, once)
-1. Download/clone this repo to your PC, double-click **`setup.bat`**.
-2. It installs everything, asks for a dashboard password (10+ characters), and optionally sets up Telegram alerts and a daily check.
-3. Start the dashboard any time with **`run.bat`** (opens http://localhost:8765).
+1. Download/clone this repo to your PC, double-click **`setup.bat`** (needs Python 3.11+; get it from python.org and tick "Add python.exe to PATH").
+2. It installs everything, then asks a few yes/no questions: dashboard password (10+ characters), Telegram alerts, a daily portfolio check, and a Desktop shortcut. Every step is optional and **setup is safe to re-run**: finished steps are skipped, and a broken environment is rebuilt automatically.
+3. Start the dashboard any time with **`run.bat`** or the Desktop shortcut. It opens http://localhost:8765 as soon as the server is ready. (If you run `run.bat` before setup, it starts setup for you.)
 
-## 2. Import your Groww data
-In Groww: **Profile → Reports** and download these five files, then upload them together on the **Portfolio** tab:
-Stocks Holdings statement · Mutual Funds Holdings statement · Stocks Order history · Mutual Funds Order history · Stocks P&L.
-Re-import every few weeks. Your name, PAN and phone number inside the files are discarded; nothing is stored in this folder.
+## 2. Import your Groww data (weekly)
+In Groww: **Profile → Reports** and download these files. Each file only replaces its own part, so importing just 1 and 2 is a valid refresh:
+1. **Stocks Holdings statement** and 2. **Mutual Funds Holdings statement**: every week (required)
+3. **Stocks Order history** and 4. **Mutual Funds Order history**: when you bought/sold or a SIP ran
+5. **Stocks P&L report**: once a month (tax details)
+
+Then either reply **`import`** to your Telegram bot (it takes the newest file of each kind from your Downloads folder; PC must be on), run `python -m advisor import-latest`, or upload them on the dashboard's **Portfolio** tab.
+**On Saturday at 10:00 IST (and again Sunday if still not done) the bot sends a reminder listing exactly these files**, unless you refreshed in the last 3 days.
+Your name, PAN and phone number inside the files are discarded; nothing is stored in this folder.
 
 ## 3. Use it on your phone (private)
 The server only listens on `127.0.0.1`. To reach it from your iPhone/Android securely:
@@ -21,13 +26,15 @@ The server only listens on `127.0.0.1`. To reach it from your iPhone/Android sec
 3. It works whenever the PC is on and awake. Never use Tailscale "Funnel" (that makes it public).
 > Use your **personal** laptop for this. Work laptops are usually managed by your employer; keep your finances and a VPN off it.
 
-## 4. The 9 AM Telegram message (works with your laptop closed)
-A GitHub Actions job (`.github/workflows/morning-briefing.yml`) runs at **9:00 AM IST, Monday-Friday** on GitHub's servers, so it does not depend on your laptop. It sends one message: market mood, your portfolio and anything needing attention, and 1-3 affordable ideas. (GitHub can start scheduled jobs a few minutes late, sometimes up to ~30 min at busy times. If a repo has no activity for 60 days GitHub pauses schedules: press "Run workflow" once to wake it.)
-1. Run `setup.bat` → Telegram step (creates the bot and finds your chat id).
-2. In GitHub: Settings → Secrets and variables → Actions → New repository secret: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
-3. To include **your portfolio** in the message, double-click `export-portfolio.bat` (copies an encrypted-in-transit string to your clipboard) and save it as a third secret named `PORTFOLIO_DATA`. Re-do this whenever you re-import from Groww. It contains holdings only, no name/PAN/phone. **The repo must be Private** and the job never prints portfolio details to its log.
-4. Test: Actions tab → "Morning briefing" → Run workflow.
-No more messages at "laptop open": the old Windows scheduled task is removed by `setup.bat`. To remove it by hand: `Unregister-ScheduledTask -TaskName StockAdvisorAlerts -Confirm:$false` in PowerShell.
+## 4. Telegram alerts
+`setup.bat` walks you through creating a bot (@BotFather), checks the token with Telegram, and detects your chat ID automatically (or you can paste the numeric ID yourself). The token is shown as you paste it so you can see it went in; type `skip` to cancel. Re-run just this part any time with `python -m advisor telegram-setup`.
+* **Morning market scan** (works even when your PC is off): runs on GitHub Actions in your *private* repo at 9:20 AM IST on weekdays and sends the top 3 general ideas. Add two repo secrets: Settings → Secrets and variables → Actions → `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (the setup script prints the chat id). This job never sees your portfolio. Cost: about 75-105 of the ~2,000 free private-repo minutes per month; with no payment card on your GitHub account, usage is simply blocked at the limit and nothing is charged.
+* **One-click start:** double-click **`Stock Advisor - Start.vbs`** on your Desktop (made by `setup.bat`, or `python -m advisor launcher`). Like a keep-awake script it runs hidden: it starts the Telegram listener if needed and sends today's message unless it was already sent. Click it as often as you like, it never sends twice in a day. If you open your PC late (say 12 PM) you do not even need to click: Windows runs the missed 9:20 task as soon as the PC is on, and the listener starts at login.
+* **Morning plan** (your PC, 9:20 AM IST on market days; change with `python -m advisor schedule --time 09:20`): sell alerts for your Groww holdings, a review of the stocks you told the bot you bought, your **pool**, today's **3 ideas** and, when the pool is big enough, **one guided buy**. Each idea carries a limit price, the stop-loss (GTT trigger) and a target, all on the NSE ₹0.05 price grid. Ideas you can buy now come before ones that need a dip, and each is tagged "new today" or "on the list for N days".
+* **The pool** (default ₹500 per market day, ₹10,000 a month cap; change with `daily 500` / `monthly 10000` in the chat): money saved for one proper purchase. Groww charges about ₹24 on every *sell* plus brokerage, so a ₹500 buy loses ~7% to fees before the price moves, while ₹3,000+ keeps them near 1.5%. The bot tells you exactly what it is waiting for ("2 shares of X ≈ ₹3,400, about 1 more market day") and, on a buy day, sends the full Groww steps: **Stocks → search → Buy → Delivery → Limit price → confirm**, then the stop-loss as a **GTT Order** (top-right icon on the Sell screen) once the shares show in Holdings. Labels come from Groww's own help pages (checked 2026-11-29) and may change: the message says so.
+* **Talk to the bot** (needs `python -m advisor listen`, started automatically at logon by `schedule`; otherwise the morning job reads your queued messages): `bought PVRINOX 2 at 1679` (it then tracks your stop-loss and says each morning to keep, raise the stop, take profit or sell), `sold PVRINOX`, `positions`, `pool`, `pool 3000`, `import`, `guide`, `help`. Only your own chat is obeyed.
+* **Nothing is sent on weekends or NSE market holidays** (detected from live Nifty data after the 9:15 open). Prices in the morning message are the last completed close, so check the live price is inside the entry zone before buying. Force a send with `--force`; preview without sending with `python -m advisor alerts --force --dry-run`.
+* **Dashboard budget** (`python -m advisor budget 50000`) still sizes the dashboard's idea cards; the Telegram plan uses the pool.
 
 ## 5. Security model
 | Layer | What it does |
@@ -42,15 +49,7 @@ No more messages at "laptop open": the old Windows scheduled task is removed by 
 
 GitHub Pages is *not* used: private Pages needs paid GitHub Enterprise, and a public Pages site would expose your data.
 
-## 6. Where the prices come from (and how they are checked)
-| Data | Source | Check |
-|---|---|---|
-| Stock prices | Yahoo Finance daily bars | Compared with **NSE's official end-of-day file**. In an audit of 198 random Nifty 500 stocks, closes matched NSE exactly in 198/198 cases. A mismatch >0.3% is flagged in red in the app. |
-| Mutual fund NAV | AMFI via mfapi.in | NAVs are published once a day in the evening, so a fund's NAV date is shown. |
-| Freshness | Cache is refreshed after each 3:45 PM close, so a mid-session price is never shown as the final close. |  |
-Every price shows its date and whether it is "last close" or "live (delayed)". **"Today" (one-day change) and "Total P&L" (since you bought) are different numbers**: a stock can be red today and still be in profit overall, or the reverse. The app now shows both, and for any stock you type in you can add your buy price to see your own profit/loss and exit level.
-
-## 7. How good is it? (honest)
+## 6. How good is it? (honest)
 The engine was back-tested on 499 Nifty 500 stocks over ~6 years. Using a strict train (≤2022) / validation (2023) / test (2024+) split, only a few signals held up: **12-month momentum, closeness to the 52-week high, trend and relative strength**. RSI, MACD, Bollinger and volume showed no stable edge, so they are shown as context but **not scored**.
 * Top-signal stocks (score ≥ 45) were higher after 20 trading days **~53% of the time vs ~51% for all stocks** in the 2024+ test period (avg +1.8% vs +1.2%). That is a small tilt.
 * Simulated trades with stops and costs earned about **+0.5% per trade** out of sample.
@@ -60,11 +59,14 @@ The engine was back-tested on 499 Nifty 500 stocks over ~6 years. Using a strict
 
 Re-run the study any time: `.venv\Scripts\python -m advisor backtest`.
 
-## 8. Commands
+## 7. Commands
 ```
-python -m advisor serve | briefing | export-portfolio | scan | alerts | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
-python -m pytest        # 63 tests
+python -m advisor setup | serve [--port N] [--no-browser] | scan [--notify] | alerts [--no-ideas] [--force] [--dry-run] | remind [--force] [--dry-run] | listen | start | launcher | import-latest | schedule [--time HH:MM | --remove] | budget [amount] | analyze TCS | import file.xlsx ... | backtest | set-password | telegram-setup
+python -m pytest        # 163 tests (needs: pip install -r requirements-dev.txt)
+```
+Troubleshooting: scheduled-alert errors are written to `%LOCALAPPDATA%\StockAdvisor\alerts.log`; a failed package install is saved to `setup.log`.
+```text
 ```
 
-## 9. Tax notes (approximate, verify with a professional)
+## 8. Tax notes (approximate, verify with a professional)
 Equity: short-term (<12 months) 20%, long-term 12.5% above ₹1.25 lakh/yr. Gold/silver fund-of-funds: gains taxed at slab rate if held <24 months. Capital losses offset capital gains and carry forward 8 years if you file on time.

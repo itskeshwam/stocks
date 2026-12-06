@@ -11,7 +11,6 @@ import re
 import zipfile
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any
 
 from . import vault
 from .config import data_dir
@@ -288,6 +287,79 @@ def import_files(files: list[tuple[str, bytes]]) -> dict:
     if imported:
         save(pf)
     return {"imported": imported, "errors": errors, "portfolio": pf}
+
+
+# ---------------------------------------------------------------- pick up the newest Groww exports from Downloads
+EXPORT_NAMES = {
+    "stock_holdings": re.compile(r"^Stocks_Holdings_Statement", re.I),
+    "mf_holdings": re.compile(r"^Mutual_Funds_(?!Order_History)", re.I),
+    "stock_orders": re.compile(r"^Stocks_Order_History", re.I),
+    "mf_orders": re.compile(r"^Mutual_Funds_Order_History", re.I),
+    "stock_pnl": re.compile(r"^Stocks_PnL_Report", re.I),
+}
+
+
+def find_latest_exports(folder: Path | None = None, max_age_days: int = 14) -> dict[str, Path]:
+    """The newest recent Groww report of each kind in `folder` (default: your Downloads), chosen by file name."""
+    folder = Path(folder) if folder else Path.home() / "Downloads"
+    cutoff = datetime.now().timestamp() - max_age_days * 86400
+    best: dict[str, tuple[float, Path]] = {}
+    try:
+        files = list(folder.glob("*.xlsx"))
+    except OSError:
+        return {}
+    for f in files:
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        if st.st_mtime < cutoff or st.st_size > MAX_FILE_BYTES or not f.is_file():
+            continue
+        for kind, rx in EXPORT_NAMES.items():
+            if rx.match(f.name) and (kind not in best or st.st_mtime > best[kind][0]):
+                best[kind] = (st.st_mtime, f)
+    return {k: v[1] for k, v in best.items()}
+
+
+def import_latest(folder: Path | None = None) -> dict:
+    """Import the newest export of each kind. Returns the import_files() result plus 'found' and 'missing' kinds."""
+    found = find_latest_exports(folder)
+    files, unreadable, dates = [], [], {}
+    for kind, path in found.items():
+        try:
+            files.append((path.name, path.read_bytes()))
+            dates[kind] = datetime.fromtimestamp(path.stat().st_mtime).date()
+        except OSError:
+            unreadable.append({"file": path.name[:60], "error": "could not be read (is it open in another program? Close it and try again)"})
+    res = import_files(files) if files else {"imported": [], "errors": [], "portfolio": load()}
+    res["errors"] = list(res["errors"]) + unreadable
+    res["found"] = sorted(k for k in found if k in dates)
+    res["missing"] = [k for k in KINDS if k not in dates]
+    res["file_dates"] = {k: v.isoformat() for k, v in dates.items()}
+    if res["imported"]:
+        # judge freshness by the REPORT's date, not by the day it was imported: an old file left in Downloads must not
+        # make stale data look fresh
+        pf = load()
+        for item in res["imported"]:
+            if item["type"] in dates:
+                pf["sources"][item["type"]] = dates[item["type"]].isoformat()
+        held = [pf["sources"][k] for k in ("stock_holdings", "mf_holdings") if pf["sources"].get(k)]
+        if held:
+            pf["data_as_of"] = min(held)
+        vault.write_json(portfolio_path(), pf)
+        res["portfolio"] = pf
+    return res
+
+
+def data_age_days(pf: dict | None, today: date) -> int | None:
+    """How old the Groww data is, in days: the older of the two holdings reports, else the last import."""
+    iso = (pf or {}).get("data_as_of") or (pf or {}).get("updated")
+    if not iso:
+        return None
+    try:
+        return (today - date.fromisoformat(str(iso)[:10])).days
+    except ValueError:
+        return None
 
 
 def summary(pf: dict) -> dict:

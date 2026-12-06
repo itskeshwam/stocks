@@ -47,6 +47,16 @@ def test_no_lookahead():
         assert np.isclose(full[col].iloc[t], part[col].iloc[-1], equal_nan=True), col
 
 
+def test_extended_stock_stop_is_below_the_pullback_entry_zone():
+    """Regression: stop 2338 vs dip-entry zone 2328-2366 would stop a buyer out the moment they entered."""
+    row = pd.Series({"close": 2412.0, "atr": 37.0, "ema20": 2347.0, "rsi": 76.0})
+    df = pd.DataFrame({"Low": [2400.0] * 10})
+    p = signals.trade_plan(row, df)
+    assert "extended" in p["entry_note"]
+    assert p["stop_loss"] < p["entry_zone"][0]
+    assert p["stop_loss"] < p["price"] < p["target_1"] < p["target_2"]
+
+
 def test_plan_and_confidence_sane():
     a = signals.analyze(make_prices(drift=0.002, seed=7))
     p = a["plan"]

@@ -17,7 +17,6 @@ from datetime import datetime, timedelta, timezone
 from datetime import time as time_
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import requests
 
@@ -89,6 +88,21 @@ def price_cache_ok(path: Path, now: datetime | None = None) -> bool:
     if market_open(now):
         return (now - m).total_seconds() < 10 * 60
     return m >= last_settled(now)
+
+
+def drop_partial_bar(df: pd.DataFrame | None, now: datetime | None = None) -> pd.DataFrame | None:
+    """Remove today's unfinished daily bar while the Indian market is open.
+
+    Yahoo returns a partial bar for today from the 09:15 open until the day settles. Scoring it would feed a
+    tiny volume and an intraday price into signals that were calibrated on COMPLETED days, so the morning scan
+    works from the last completed close instead.
+    """
+    if df is None or df.empty:
+        return df
+    ist = now if now is not None else datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)  # `now` = India wall-clock time
+    if ist.weekday() < 5 and (9, 15) <= (ist.hour, ist.minute) < (15, 45) and pd.Timestamp(df.index[-1]).date() == ist.date():
+        return df.iloc[:-1]
+    return df
 
 
 def get_prices(symbols: list[str], period: str = "2y", force: bool = False) -> dict[str, pd.DataFrame]:

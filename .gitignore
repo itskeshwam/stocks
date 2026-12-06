@@ -12,3 +12,4 @@ portfolio*.json
 settings.json
 auth.json
 .pytest_cache/
+setup.log

@@ -8,7 +8,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import analysis, backtest as bt, lookup as lk, notify, portfolio as pfm, scanner, security, vault
+from . import analysis, lookup as lk, notify, portfolio as pfm, scanner, security, vault
 from .config import DEFAULT_SETTINGS, PKG_DIR, data_dir
 from .scanner import _clean
 

@@ -1,6 +1,5 @@
 """Single-stock lookup: 'is this good to buy?'"""
 from __future__ import annotations
-import numpy as np
 
 from . import data, signals
 from .analysis import isin_symbol_map, position_info, round_trip_cost
